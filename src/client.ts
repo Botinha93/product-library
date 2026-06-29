@@ -1,4 +1,6 @@
 import { searchAllProviders, type SearchAllProvidersResult } from "./search-all.js";
+import { configureHttpTransport } from "./http.js";
+import { configureProviderRateLimits, type ProviderRateLimitRpm } from "./rate-limiter.js";
 import type {
   MarketplaceSource,
   ProductOfferCandidate,
@@ -32,6 +34,11 @@ export type ProspectPricesConfig = {
   shopee?: ShopeeProviderConfig;
   /** Google Shopping scraper and LLM extractor configuration. Omit to disable it. */
   googleShopping?: GoogleShoppingProviderConfig;
+  /** HTTP transport: rate limits and retry behavior for marketplace APIs. */
+  httpTransport?: {
+    rateLimitRpm?: ProviderRateLimitRpm;
+    maxRetries?: number;
+  };
 };
 
 /**
@@ -108,6 +115,9 @@ export class ProspectPricesClient {
  * providers, and LLM extractors from your application configuration layer.
  */
 export function createProspectPrices(config: ProspectPricesConfig): ProspectPricesClient {
+  configureHttpTransport({ maxRetries: config.httpTransport?.maxRetries });
+  configureProviderRateLimits(config.httpTransport?.rateLimitRpm ?? {});
+
   const providers = [...(config.providers ?? [])];
 
   if (config.mercadoLivre) {

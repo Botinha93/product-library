@@ -1,3 +1,4 @@
+import { runGoogleShoppingExclusive } from "./google-shopping-queue.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "./types.js";
 
 /**
@@ -15,16 +16,28 @@ export type SearchAllProvidersResult = {
   }>;
 };
 
+async function searchProvider(
+  provider: ProductSearchProvider,
+  input: ProductSearchInput,
+): Promise<ProductOfferCandidate[]> {
+  if (provider.source === "googleshopping") {
+    return runGoogleShoppingExclusive(() => provider.search(input));
+  }
+  return provider.search(input);
+}
+
 /**
  * Search all providers concurrently and collect partial failures.
  *
- * This is the low-level helper used by `ProspectPricesClient.search`.
+ * Google Shopping runs through a process-wide serial queue (concurrency=1).
  */
 export async function searchAllProviders(
   providers: ProductSearchProvider[],
   input: ProductSearchInput,
 ): Promise<SearchAllProvidersResult> {
-  const settled = await Promise.allSettled(providers.map((provider) => provider.search(input)));
+  const settled = await Promise.allSettled(
+    providers.map((provider) => searchProvider(provider, input)),
+  );
   const results: ProductOfferCandidate[] = [];
   const errors: SearchAllProvidersResult["errors"] = [];
 

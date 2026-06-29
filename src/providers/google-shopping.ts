@@ -1,11 +1,22 @@
 import crypto from "node:crypto";
-import { clampLimit } from "../http.js";
+import { clampLimit, fetchWithRetry } from "../http.js";
 import {
-  MarketplaceApiError,
   type ProductOfferCandidate,
   type ProductSearchInput,
   type ProductSearchProvider,
 } from "../types.js";
+
+export type GoogleShoppingErrorCode = "scrape_failed" | "blocked" | "circuit_open" | "llm_empty" | "parse_error";
+
+export class GoogleShoppingSearchError extends Error {
+  readonly code: GoogleShoppingErrorCode;
+
+  constructor(code: GoogleShoppingErrorCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "GoogleShoppingSearchError";
+    this.code = code;
+  }
+}
 
 /**
  * Context passed to a Google Shopping LLM extractor.
@@ -106,7 +117,28 @@ export type GoogleShoppingProviderConfig = {
   maxEvidenceChars?: number;
   /** Fetch implementation override for tests, proxies, or custom runtimes. */
   fetchImpl?: typeof fetch;
+  /** Optional self-operated rendered-page collector (for example Chromium). */
+  htmlProvider?: (url: URL, headers: Record<string, string>) => Promise<string>;
+  minDelayMs?: number;
+  maxDelayMs?: number;
+  circuitFailureThreshold?: number;
+  circuitCooldownMs?: number;
 };
+
+const BLOCK_PATTERNS = [
+  /unusual traffic/i,
+  /detected unusual traffic/i,
+  /not a robot/i,
+  /captcha/i,
+  /consent\.google/i,
+  /before you continue to google/i,
+];
+
+export function detectGoogleShoppingBlock(html: string): string | null {
+  if (html.trim().length < 200) return "empty_or_short_page";
+  const match = BLOCK_PATTERNS.find((pattern) => pattern.test(html));
+  return match ? `block_page:${match.source}` : null;
+}
 
 const DEFAULT_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
@@ -128,6 +160,8 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
   private readonly userAgent: string;
   private readonly maxEvidenceChars: number;
   private readonly fetchImpl: typeof fetch;
+  private consecutiveFailures = 0;
+  private circuitOpenedAt: number | null = null;
 
   constructor(private readonly config: GoogleShoppingProviderConfig) {
     this.baseUrl = config.baseUrl ?? "https://www.google.com/search";
@@ -142,22 +176,62 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
    * Search Google Shopping, extract page evidence, and normalize LLM-extracted offers.
    */
   async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+    const threshold = this.config.circuitFailureThreshold ?? 3;
+    const cooldown = this.config.circuitCooldownMs ?? 300_000;
+    if (this.circuitOpenedAt != null && Date.now() - this.circuitOpenedAt < cooldown) {
+      throw new GoogleShoppingSearchError("circuit_open", "Collector circuit is cooling down after repeated blocks");
+    }
+    if (this.circuitOpenedAt != null) {
+      this.circuitOpenedAt = null;
+      this.consecutiveFailures = 0;
+    }
     const query = buildSearchQuery(input);
     const limit = clampLimit(input.limit);
     const url = this.buildSearchUrl(query, limit);
-    const response = await this.fetchImpl(url, {
-      headers: {
+
+    let html: string;
+    try {
+      const headers = {
         accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "accept-language": this.language,
         "user-agent": this.userAgent,
-      },
-    });
+      };
+      const minDelay = Math.max(0, this.config.minDelayMs ?? 1_500);
+      const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 4_000);
+      await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+      if (this.config.htmlProvider) {
+        html = await this.config.htmlProvider(url, headers);
+      } else {
+      const response = await (this.config.fetchImpl
+        ? this.fetchImpl(url, {
+            headers,
+          })
+        : fetchWithRetry(this.source, url, {
+            headers,
+          }));
 
-    if (!response.ok) {
-      throw new MarketplaceApiError(this.source, response.status, await response.text());
+      if (!response.ok) {
+        throw new GoogleShoppingSearchError(
+          "scrape_failed",
+          `HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`,
+        );
+      }
+
+      html = await response.text();
+      }
+      const blocked = detectGoogleShoppingBlock(html);
+      if (blocked) {
+        this.consecutiveFailures += 1;
+        if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();
+        throw new GoogleShoppingSearchError("blocked", blocked);
+      }
+      this.consecutiveFailures = 0;
+    } catch (error) {
+      if (error instanceof GoogleShoppingSearchError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new GoogleShoppingSearchError("scrape_failed", message);
     }
 
-    const html = await response.text();
     const evidence = extractGoogleShoppingEvidence(html, url, this.maxEvidenceChars);
     const prompt = buildGoogleShoppingExtractionPrompt({
       input,
@@ -169,19 +243,34 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
       evidence,
     });
 
-    const extracted = await this.config.extractor({
-      searchInput: input,
-      query,
-      searchUrl: url.toString(),
-      language: this.language,
-      country: this.country,
-      limit,
-      evidence,
-      prompt,
-    });
+    let extracted: GoogleShoppingExtractedOffer[];
+    try {
+      const result = await this.config.extractor({
+        searchInput: input,
+        query,
+        searchUrl: url.toString(),
+        language: this.language,
+        country: this.country,
+        limit,
+        evidence,
+        prompt,
+      });
 
-    if (!Array.isArray(extracted)) {
-      throw new Error("Google Shopping extractor must return an array of offers");
+      if (!Array.isArray(result)) {
+        throw new GoogleShoppingSearchError(
+          "parse_error",
+          "Google Shopping extractor must return an array of offers",
+        );
+      }
+      extracted = result;
+    } catch (error) {
+      if (error instanceof GoogleShoppingSearchError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new GoogleShoppingSearchError("parse_error", message);
+    }
+
+    if (extracted.length === 0) {
+      throw new GoogleShoppingSearchError("llm_empty", "Extractor returned no offers from evidence");
     }
 
     return extracted
@@ -297,7 +386,7 @@ export function extractGoogleShoppingEvidence(
   };
 }
 
-function buildSearchQuery(input: ProductSearchInput): string {
+export function buildSearchQuery(input: ProductSearchInput): string {
   const query = [input.ean, input.gtin, input.brand, input.mpn, input.title]
     .filter((value): value is string => Boolean(value?.trim()))
     .join(" ")
@@ -323,7 +412,7 @@ function mapGoogleShoppingOffer(
 
   const url = normalizeOptionalString(item.url);
   const sellerName = normalizeOptionalString(item.sellerName);
-  const price = normalizePrice(item.price);
+  const price = normalizeGoogleShoppingPrice(item.price);
   const externalId =
     normalizeOptionalString(item.externalId) ??
     createExternalId([url, title, sellerName, price?.toString(), String(index)].join("|"));
@@ -348,7 +437,9 @@ function mapGoogleShoppingOffer(
   };
 }
 
-function normalizePrice(value: number | string | null | undefined): number | undefined {
+export function normalizeGoogleShoppingPrice(
+  value: number | string | null | undefined,
+): number | undefined {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : undefined;
   }
@@ -361,9 +452,10 @@ function normalizePrice(value: number | string | null | undefined): number | und
     .replace(/[^\d,.-]/g, "")
     .replace(/\.(?=\d{3}(?:\D|$))/g, "")
     .replace(",", ".");
+  if (!cleaned) return undefined;
   const parsed = Number(cleaned);
 
-  return Number.isFinite(parsed) ? parsed : undefined;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function normalizeOptionalString(value: string | null | undefined): string | undefined {

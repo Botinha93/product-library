@@ -37,11 +37,20 @@ export type ShopeeProviderConfig = {
   partnerId: number;
   /** Shopee Open Platform partner key used for request signing. */
   partnerKey: string;
-  /** Shop ID associated with the access token. */
-  shopId: number;
   /** API base URL override. Defaults to `https://partner.shopeemobile.com`. */
   baseUrl?: string;
 } & (
+  | {
+      /** Shop ID associated with the access token. */
+      shopId: number;
+      shopIdProvider?: never;
+    }
+  | {
+      shopId?: never;
+      /** Resolve shop ID at request time (e.g. from stored OAuth credentials). */
+      shopIdProvider: () => Promise<number>;
+    }
+) & (
   | {
       /** Static Shopee access token. */
       accessToken: string;
@@ -100,7 +109,7 @@ export class ShopeeProvider implements ProductSearchProvider {
 
     const token = await this.resolveAccessToken();
     const path = "/api/v2/product/search_item";
-    const url = this.buildSignedUrl(path, token);
+    const url = await this.buildSignedUrl(path, token);
 
     url.searchParams.set("item_name", itemName);
     url.searchParams.set("page_size", String(clampLimit(input.limit, 10, 100)));
@@ -127,7 +136,18 @@ export class ShopeeProvider implements ProductSearchProvider {
     );
   }
 
-  private buildSignedUrl(path: string, token: string): URL {
+  private async resolveShopId(): Promise<number> {
+    if ("shopIdProvider" in this.config && this.config.shopIdProvider) {
+      return this.config.shopIdProvider();
+    }
+    if ("shopId" in this.config && this.config.shopId !== undefined) {
+      return this.config.shopId;
+    }
+    throw new Error("Shopee requires shopId or shopIdProvider in config");
+  }
+
+  private async buildSignedUrl(path: string, token: string): Promise<URL> {
+    const shopId = await this.resolveShopId();
     const timestamp = Math.floor(Date.now() / 1000);
     const sign = signShopeeV2({
       partnerId: this.config.partnerId,
@@ -135,14 +155,14 @@ export class ShopeeProvider implements ProductSearchProvider {
       path,
       timestamp,
       accessToken: token,
-      shopId: this.config.shopId,
+      shopId,
     });
 
     const url = new URL(path, this.baseUrl);
     url.searchParams.set("partner_id", String(this.config.partnerId));
     url.searchParams.set("timestamp", String(timestamp));
     url.searchParams.set("access_token", token);
-    url.searchParams.set("shop_id", String(this.config.shopId));
+    url.searchParams.set("shop_id", String(shopId));
     url.searchParams.set("sign", sign);
 
     return url;
