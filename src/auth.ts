@@ -32,7 +32,7 @@ export type RefreshingTokenProviderOptions = {
   /** Seconds before expiration when the provider should refresh. Defaults to 60. */
   bufferSeconds?: number;
   /** Called after a successful refresh so callers can persist the new tokens. */
-  onRefresh?: (tokenSet: TokenSet) => void;
+  onRefresh?: (tokenSet: TokenSet) => void | Promise<void>;
 };
 
 /**
@@ -57,10 +57,13 @@ export function makeRefreshingTokenProvider(
       : false;
 
     if (isExpiring && current.refreshToken) {
-      pendingRefresh ??= refresh(current.refreshToken).then((newSet) => {
-        current = newSet;
+      pendingRefresh ??= refresh(current.refreshToken).then(async (newSet) => {
+        current = {
+          ...newSet,
+          refreshToken: newSet.refreshToken ?? current.refreshToken,
+        };
         pendingRefresh = null;
-        options?.onRefresh?.(newSet);
+        await options?.onRefresh?.(current);
       });
       await pendingRefresh;
     }

@@ -11,8 +11,16 @@ import {
   MercadoLivreProvider,
   type MercadoLivreProviderConfig,
 } from "./providers/mercado-livre.js";
+import {
+  MercadoLivreScrapingProvider,
+  type MercadoLivreScrapingProviderConfig,
+} from "./providers/mercado-livre-scraping.js";
+import { MercadoLivreCompositeProvider } from "./providers/mercado-livre-composite.js";
 import { AmazonSpApiProvider, type AmazonSpApiProviderConfig } from "./providers/amazon-sp-api.js";
+import { AmazonScrapingProvider, type AmazonScrapingProviderConfig } from "./providers/amazon-scraping.js";
+import { AmazonCompositeProvider } from "./providers/amazon-composite.js";
 import { ShopeeProvider, type ShopeeProviderConfig } from "./providers/shopee.js";
+import { ShopeeScrapingProvider, type ShopeeScrapingProviderConfig } from "./providers/shopee-scraping.js";
 import {
   GoogleShoppingProvider,
   type GoogleShoppingProviderConfig,
@@ -26,12 +34,27 @@ export type ProspectPricesConfig = {
    * bundled with this package.
    */
   providers?: ProductSearchProvider[];
-  /** Mercado Livre adapter configuration. Omit to disable this provider. */
+  /**
+   * Mercado Livre OAuth API adapter.
+   * When `mercadoLivreScraping` is also set, API enriches scraped offers.
+   */
   mercadoLivre?: MercadoLivreProviderConfig;
-  /** Amazon SP-API adapter configuration. Omit to disable this provider. */
+  /** Mercado Livre browser scraping (preferred search when toggle is on). */
+  mercadoLivreScraping?: MercadoLivreScrapingProviderConfig;
+  /**
+   * Amazon SP-API adapter configuration.
+   * When `amazonScraping` is also set, SP-API enriches scraped priced offers.
+   */
   amazon?: AmazonSpApiProviderConfig;
-  /** Shopee Open Platform adapter configuration. Omit to disable this provider. */
+  /** Amazon browser scraping (priced offers). Prefer this when live prices are needed. */
+  amazonScraping?: AmazonScrapingProviderConfig;
+  /**
+   * Shopee Open Platform adapter configuration.
+   * Takes precedence over `shopeeScraping` when both are set.
+   */
   shopee?: ShopeeProviderConfig;
+  /** Shopee browser scraping fallback when Open Platform is not connected. */
+  shopeeScraping?: ShopeeScrapingProviderConfig;
   /** Google Shopping scraper and LLM extractor configuration. Omit to disable it. */
   googleShopping?: GoogleShoppingProviderConfig;
   /** HTTP transport: rate limits and retry behavior for marketplace APIs. */
@@ -120,15 +143,28 @@ export function createProspectPrices(config: ProspectPricesConfig): ProspectPric
 
   const providers = [...(config.providers ?? [])];
 
-  if (config.mercadoLivre) {
+  if (config.mercadoLivreScraping) {
+    const scraping = new MercadoLivreScrapingProvider(config.mercadoLivreScraping);
+    const api = config.mercadoLivre ? new MercadoLivreProvider(config.mercadoLivre) : undefined;
+    providers.push(new MercadoLivreCompositeProvider({ scraping, api }));
+  } else if (config.mercadoLivre) {
     providers.push(new MercadoLivreProvider(config.mercadoLivre));
   }
-  if (config.amazon) {
+
+  if (config.amazonScraping) {
+    const scraping = new AmazonScrapingProvider(config.amazonScraping);
+    const api = config.amazon ? new AmazonSpApiProvider(config.amazon) : undefined;
+    providers.push(new AmazonCompositeProvider({ scraping, api }));
+  } else if (config.amazon) {
     providers.push(new AmazonSpApiProvider(config.amazon));
   }
+
   if (config.shopee) {
     providers.push(new ShopeeProvider(config.shopee));
+  } else if (config.shopeeScraping) {
+    providers.push(new ShopeeScrapingProvider(config.shopeeScraping));
   }
+
   if (config.googleShopping) {
     providers.push(new GoogleShoppingProvider(config.googleShopping));
   }
