@@ -12,27 +12,64 @@ describe("scrape-proxy-retry", () => {
     expect(isBlockedScrapeError(new Error("empty_results"))).toBe(false);
   });
 
-  it("rotates proxy and retries when blocked", async () => {
+  it("rotates via onProviderBlock when blocked", async () => {
+    const onProviderBlock = vi.fn();
+    const onConnectionFailure = vi.fn();
+    const run = vi
+      .fn()
+      .mockRejectedValueOnce({ code: "blocked", message: "captcha" })
+      .mockResolvedValueOnce("ok");
+
+    const result = await withProxyRotationOnBlock(
+      { onProviderBlock, onConnectionFailure, maxProxyRetriesOnBlock: 3 },
+      run,
+    );
+
+    expect(result).toBe("ok");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(onProviderBlock).toHaveBeenCalledTimes(1);
+    expect(onConnectionFailure).not.toHaveBeenCalled();
+  });
+
+  it("rethrows non-retriable errors immediately", async () => {
+    const onProviderBlock = vi.fn();
+    const onConnectionFailure = vi.fn();
+    const run = vi.fn().mockRejectedValue(new Error("parse_error: bad html"));
+
+    await expect(
+      withProxyRotationOnBlock({ onProviderBlock, onConnectionFailure, maxProxyRetriesOnBlock: 3 }, run),
+    ).rejects.toThrow("parse_error");
+    expect(onProviderBlock).not.toHaveBeenCalled();
+    expect(onConnectionFailure).not.toHaveBeenCalled();
+  });
+
+  it("rotates via onConnectionFailure when the proxy connection fails", async () => {
+    const onProviderBlock = vi.fn();
+    const onConnectionFailure = vi.fn();
+    const run = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("net::ERR_TUNNEL_CONNECTION_FAILED"))
+      .mockResolvedValueOnce("ok");
+
+    const result = await withProxyRotationOnBlock(
+      { onProviderBlock, onConnectionFailure, maxProxyRetriesOnBlock: 3 },
+      run,
+    );
+
+    expect(result).toBe("ok");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(onConnectionFailure).toHaveBeenCalledTimes(1);
+    expect(onProviderBlock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to legacy onBlocked for block errors", async () => {
     const onBlocked = vi.fn();
     const run = vi
       .fn()
       .mockRejectedValueOnce({ code: "blocked", message: "captcha" })
       .mockResolvedValueOnce("ok");
 
-    const result = await withProxyRotationOnBlock({ onBlocked, maxProxyRetriesOnBlock: 3 }, run);
-
-    expect(result).toBe("ok");
-    expect(run).toHaveBeenCalledTimes(2);
+    await withProxyRotationOnBlock({ onBlocked, maxProxyRetriesOnBlock: 3 }, run);
     expect(onBlocked).toHaveBeenCalledTimes(1);
-  });
-
-  it("rethrows non-block errors immediately", async () => {
-    const onBlocked = vi.fn();
-    const run = vi.fn().mockRejectedValue(new Error("network down"));
-
-    await expect(
-      withProxyRotationOnBlock({ onBlocked, maxProxyRetriesOnBlock: 3 }, run),
-    ).rejects.toThrow("network down");
-    expect(onBlocked).not.toHaveBeenCalled();
   });
 });
