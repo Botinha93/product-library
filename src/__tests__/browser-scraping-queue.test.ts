@@ -19,4 +19,26 @@ describe("browser-scraping-queue", () => {
     expect(order).toEqual([1, 2, 3]);
     expect(Date.now() - start).toBeGreaterThanOrEqual(80);
   });
+
+  it("does not start work that timed out while waiting in the queue", async () => {
+    let releaseFirst: (() => void) | undefined;
+    let markFirstStarted: (() => void) | undefined;
+    const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+    const first = runBrowserScrapingExclusive(
+      () => new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+        markFirstStarted?.();
+      }),
+    );
+    const controller = new AbortController();
+    const skipped = runBrowserScrapingExclusive(
+      async () => "must-not-run",
+      { signal: controller.signal },
+    );
+    controller.abort(new Error("provider_scrape_budget_exhausted"));
+    await firstStarted;
+    releaseFirst?.();
+    await first;
+    await expect(skipped).rejects.toThrow("provider_scrape_budget_exhausted");
+  });
 });
