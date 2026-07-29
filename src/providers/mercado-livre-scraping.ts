@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { clampLimit } from "../http.js";
+import { buildMarketplaceSearchTerms } from "../search-terms.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type MercadoLivreScrapingErrorCode =
@@ -55,16 +56,7 @@ export function detectMercadoLivreBlock(html: string): string | null {
 }
 
 export function buildMercadoLivreSearchQuery(input: ProductSearchInput): string {
-  const query = [input.ean, input.gtin, input.brand, input.mpn, input.title]
-    .filter((value): value is string => Boolean(value?.trim()))
-    .join(" ")
-    .trim();
-
-  if (!query) {
-    throw new Error("Mercado Livre scrape search requires at least title, ean, gtin, brand, or mpn");
-  }
-
-  return query;
+  return buildMarketplaceSearchTerms(input).primary;
 }
 
 /** Convert a free-text query into an ML lista slug (`spaces` → `-`). */
@@ -120,19 +112,21 @@ function parseMercadoLivreCards(html: string, searchUrl: URL): ProductOfferCandi
       extractText(cardHtml, /title=["']([^"']+)["']/i);
     if (!title || title.length < 3) continue;
 
+    // The previous (crossed-out) price is rendered inside <s>; keep only the current one.
+    const priceHtml = cardHtml.replace(/<s\b[^>]*>[\s\S]*?<\/s>/gi, " ");
     const priceText =
       extractText(
-        cardHtml,
+        priceHtml,
         /class=["'][^"']*andes-money-amount__fraction[^"']*["'][^>]*>([\s\S]*?)<\//i,
       ) ??
-      extractText(cardHtml, /class=["'][^"']*price-tag-fraction[^"']*["'][^>]*>([\s\S]*?)<\//i) ??
-      extractText(cardHtml, /R\$\s*[\d.,]+/);
+      extractText(priceHtml, /class=["'][^"']*price-tag-fraction[^"']*["'][^>]*>([\s\S]*?)<\//i) ??
+      extractText(priceHtml, /R\$\s*[\d.,]+/);
     const cents =
       extractText(
-        cardHtml,
+        priceHtml,
         /class=["'][^"']*andes-money-amount__cents[^"']*["'][^>]*>([\s\S]*?)<\//i,
       ) ??
-      extractText(cardHtml, /class=["'][^"']*price-tag-cents[^"']*["'][^>]*>([\s\S]*?)<\//i);
+      extractText(priceHtml, /class=["'][^"']*price-tag-cents[^"']*["'][^>]*>([\s\S]*?)<\//i);
     const price = normalizeMercadoLivrePrice(
       cents ? `${stripHtml(priceText ?? "")},${stripHtml(cents)}` : priceText,
     );
@@ -307,8 +301,29 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
       this.consecutiveFailures = 0;
     }
 
-    const query = buildMercadoLivreSearchQuery(input);
+    const terms = buildMarketplaceSearchTerms(input);
     const limit = clampLimit(input.limit);
+
+    const offers = await this.collect(terms.primary, limit, threshold);
+    if (offers.length > 0) return offers;
+
+    // A barcode or brand+MPN query often has no listing; retry with plain text.
+    if (terms.fallback) {
+      const fallbackOffers = await this.collect(terms.fallback, limit, threshold);
+      if (fallbackOffers.length > 0) return fallbackOffers;
+    }
+
+    throw new MercadoLivreScrapingSearchError(
+      "empty_results",
+      `No priced Mercado Livre offers found for "${terms.primary}"${terms.fallback ? ` or "${terms.fallback}"` : ""}`,
+    );
+  }
+
+  private async collect(
+    query: string,
+    limit: number,
+    threshold: number,
+  ): Promise<ProductOfferCandidate[]> {
     const url = this.buildSearchUrl(query);
 
     let html: string;
@@ -338,14 +353,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
       throw new MercadoLivreScrapingSearchError("scrape_failed", message);
     }
 
-    const offers = parseMercadoLivreSearchHtml(html, url, limit);
-    if (offers.length === 0) {
-      throw new MercadoLivreScrapingSearchError(
-        "empty_results",
-        "No priced Mercado Livre offers found in search HTML",
-      );
-    }
-    return offers;
+    return parseMercadoLivreSearchHtml(html, url, limit);
   }
 
   private buildSearchUrl(query: string): URL {

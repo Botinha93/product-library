@@ -3,26 +3,37 @@
 <head><title>Mercado Livre Search Test</title></head>
 <body>
   <ol>
+    <!-- Current "poly-card" layout: title anchor, crossed-out previous price in <s>. -->
     <li class="ui-search-layout__item">
-      <a href="https://produto.mercadolivre.com.br/MLB-1234567890-cadeira-gamer-_JM">
-        <h2 class="ui-search-item__title">Cadeira Gamer Pro XYZ</h2>
-      </a>
-      <span class="andes-money-amount__fraction">1.299</span>
-      <span class="andes-money-amount__cents">90</span>
-      <img src="https://http2.mlstatic.com/D_test1.jpg" />
-      <span class="ui-search-official-store-label">Loja Oficial XYZ</span>
+      <div class="poly-card poly-card--grid">
+        <a class="poly-component__title" href="https://produto.mercadolivre.com.br/MLB-1234567890-cadeira-gamer-_JM">Cadeira Gamer Pro XYZ</a>
+        <div class="poly-price__current">
+          <s class="andes-money-amount andes-money-amount--previous">
+            <span class="andes-money-amount__fraction">1.899</span>
+            <span class="andes-money-amount__cents">00</span>
+          </s>
+          <span class="andes-money-amount andes-money-amount--cents-superscript">
+            <span class="andes-money-amount__fraction">1.299</span>
+            <span class="andes-money-amount__cents">90</span>
+          </span>
+        </div>
+        <img class="poly-component__picture" src="https://http2.mlstatic.com/D_test1.jpg" />
+        <span class="ui-search-official-store-label">Loja Oficial XYZ</span>
+      </div>
     </li>
     <li class="ui-search-layout__item">
-      <a href="https://www.mercadolivre.com.br/mesa-escritorio/p/MLB987654321">
-        <h2 class="poly-component__title">Mesa Escritório Compacta</h2>
-      </a>
-      <span class="price-tag-fraction">459</span>
-      <img data-src="https://http2.mlstatic.com/D_test2.jpg" />
+      <div class="poly-card poly-card--grid">
+        <a class="poly-component__title" href="https://www.mercadolivre.com.br/mesa-escritorio/p/MLB987654321">Mesa Escritório Compacta</a>
+        <div class="poly-price__current">
+          <span class="andes-money-amount"><span class="andes-money-amount__fraction">459</span></span>
+        </div>
+        <img class="poly-component__picture" data-src="https://http2.mlstatic.com/D_test2.jpg" />
+      </div>
     </li>
     <li class="ui-search-layout__item">
-      <a href="https://produto.mercadolivre.com.br/MLB-1111111111-sem-preco-_JM">
-        <h2 class="ui-search-item__title">Produto Sem Preço</h2>
-      </a>
+      <div class="poly-card poly-card--grid">
+        <a class="poly-component__title" href="https://produto.mercadolivre.com.br/MLB-1111111111-sem-preco-_JM">Produto Sem Preço</a>
+      </div>
     </li>
   </ol>
 </body>

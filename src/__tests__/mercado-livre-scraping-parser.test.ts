@@ -14,14 +14,24 @@ const fixtureDir = dirname(fileURLToPath(import.meta.url));
 const fixtureHtml = readFileSync(join(fixtureDir, "mercado-livre-scraping.fixture.html"), "utf8");
 
 describe("mercado-livre-scraping", () => {
-  it("buildMercadoLivreSearchQuery combines searchable fields", () => {
+  it("buildMercadoLivreSearchQuery searches a valid EAN on its own", () => {
     expect(
       buildMercadoLivreSearchQuery({
         title: "Cadeira Gamer",
         ean: "7891234567890",
         limit: 5,
       }),
-    ).toBe("7891234567890 Cadeira Gamer");
+    ).toBe("7891234567890");
+  });
+
+  it("buildMercadoLivreSearchQuery ignores non-barcode references", () => {
+    expect(
+      buildMercadoLivreSearchQuery({
+        title: "Cadeira Gamer",
+        ean: "REF-4711",
+        limit: 5,
+      }),
+    ).toBe("Cadeira Gamer");
   });
 
   it("buildMercadoLivreSearchQuery throws when no searchable fields", () => {

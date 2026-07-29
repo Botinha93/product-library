@@ -2,18 +2,22 @@
 <html>
 <head><title>Amazon Search Test</title></head>
 <body>
-  <div data-component-type="s-search-result" data-asin="B0TESTASIN1">
-    <h2><a class="a-link-normal" href="/dp/B0TESTASIN1"><span>Cadeira Gamer Pro XYZ</span></a></h2>
-    <span class="a-price"><span class="a-offscreen">R$&nbsp;1.299,90</span></span>
-    <img src="https://m.media-amazon.com/images/I/test1.jpg" />
+  <!-- Attribute order mirrors live amazon.com.br: data-asin precedes the marker. -->
+  <div data-asin="B0TESTASIN1" data-index="1" data-uuid="aaa" data-component-type="s-search-result">
+    <a class="a-link-normal s-line-clamp-2" href="/dp/B0TESTASIN1">
+      <h2 class="a-size-base-plus a-color-base"><span>Cadeira Gamer Pro XYZ</span></h2>
+    </a>
+    <span class="a-price" data-a-color="base"><span class="a-offscreen">R$&nbsp;1.299,90</span><span aria-hidden="true"><span class="a-price-whole">1.299</span><span class="a-price-fraction">90</span></span></span>
+    <span class="a-price a-text-price" data-a-color="secondary"><span class="a-offscreen">R$&nbsp;1.899,00</span></span>
+    <img class="s-image" src="https://m.media-amazon.com/images/I/test1.jpg" />
   </div>
-  <div data-component-type="s-search-result" data-asin="B0TESTASIN2">
-    <h2><a class="a-link-normal" href="/dp/B0TESTASIN2"><span>Mesa Escritório Compacta</span></a></h2>
-    <span class="a-price"><span class="a-offscreen">R$&nbsp;459,00</span></span>
-    <img src="https://m.media-amazon.com/images/I/test2.jpg" />
+  <div data-asin="B0TESTASIN2" data-index="2" data-component-type="s-search-result">
+    <h2 class="a-size-base-plus"><a class="a-link-normal" href="/dp/B0TESTASIN2"><span>Mesa Escritório Compacta</span></a></h2>
+    <span class="a-price" data-a-color="base"><span class="a-offscreen">R$&nbsp;459,00</span></span>
+    <img class="s-image" src="https://m.media-amazon.com/images/I/test2.jpg" />
   </div>
-  <div data-component-type="s-search-result" data-asin="B0NOPRICE">
-    <h2><a class="a-link-normal" href="/dp/B0NOPRICE"><span>Produto Sem Preço</span></a></h2>
+  <div data-asin="B0NOPRICE" data-index="3" data-component-type="s-search-result">
+    <h2 class="a-size-base-plus"><a class="a-link-normal" href="/dp/B0NOPRICE"><span>Produto Sem Preço</span></a></h2>
   </div>
 </body>
 </html>

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { clampLimit, fetchWithRetry } from "../http.js";
+import { buildMarketplaceSearchTerms } from "../search-terms.js";
 import {
   type ProductOfferCandidate,
   type ProductSearchInput,
@@ -387,16 +388,7 @@ export function extractGoogleShoppingEvidence(
 }
 
 export function buildSearchQuery(input: ProductSearchInput): string {
-  const query = [input.ean, input.gtin, input.brand, input.mpn, input.title]
-    .filter((value): value is string => Boolean(value?.trim()))
-    .join(" ")
-    .trim();
-
-  if (!query) {
-    throw new Error("Google Shopping search requires at least title, ean, gtin, brand, or mpn");
-  }
-
-  return query;
+  return buildMarketplaceSearchTerms(input).primary;
 }
 
 function mapGoogleShoppingOffer(

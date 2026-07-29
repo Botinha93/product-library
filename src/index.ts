@@ -2,6 +2,7 @@ export * from "./types.js";
 export * from "./auth.js";
 export * from "./http.js";
 export * from "./rate-limiter.js";
+export * from "./search-terms.js";
 export * from "./browser-scraping-queue.js";
 export * from "./google-shopping-queue.js";
 export * from "./search-all.js";

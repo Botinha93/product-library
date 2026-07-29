@@ -13,14 +13,24 @@ const fixtureDir = dirname(fileURLToPath(import.meta.url));
 const fixtureHtml = readFileSync(join(fixtureDir, "amazon-scraping.fixture.html"), "utf8");
 
 describe("amazon-scraping", () => {
-  it("buildAmazonSearchQuery combines searchable fields", () => {
+  it("buildAmazonSearchQuery searches a valid EAN on its own", () => {
     expect(
       buildAmazonSearchQuery({
         title: "Cadeira Gamer",
         ean: "7891234567890",
         limit: 5,
       }),
-    ).toBe("7891234567890 Cadeira Gamer");
+    ).toBe("7891234567890");
+  });
+
+  it("buildAmazonSearchQuery ignores non-barcode references", () => {
+    expect(
+      buildAmazonSearchQuery({
+        title: "Cadeira Gamer",
+        ean: "REF-4711",
+        limit: 5,
+      }),
+    ).toBe("Cadeira Gamer");
   });
 
   it("buildAmazonSearchQuery throws when no searchable fields", () => {
@@ -40,6 +50,7 @@ describe("amazon-scraping", () => {
       currency: "BRL",
     });
     expect(offers[0]!.url).toContain("B0TESTASIN1");
+    expect(offers[0]!.imageUrl).toContain("test1.jpg");
     expect(offers[1]).toMatchObject({
       externalId: "B0TESTASIN2",
       price: 459,

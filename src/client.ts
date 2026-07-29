@@ -50,10 +50,13 @@ export type ProspectPricesConfig = {
   amazonScraping?: AmazonScrapingProviderConfig;
   /**
    * Shopee Open Platform adapter configuration.
-   * Takes precedence over `shopeeScraping` when both are set.
+   * Shop-scoped only — ignored when `shopeeScraping` is set (marketplace search).
    */
   shopee?: ShopeeProviderConfig;
-  /** Shopee browser scraping fallback when Open Platform is not connected. */
+  /**
+   * Shopee browser scraping via Playwright interception of `/api/v4/search/search_items`.
+   * Preferred over Open Platform when set, because OAuth search is own-shop only.
+   */
   shopeeScraping?: ShopeeScrapingProviderConfig;
   /** Google Shopping scraper and LLM extractor configuration. Omit to disable it. */
   googleShopping?: GoogleShoppingProviderConfig;
@@ -159,10 +162,10 @@ export function createProspectPrices(config: ProspectPricesConfig): ProspectPric
     providers.push(new AmazonSpApiProvider(config.amazon));
   }
 
-  if (config.shopee) {
-    providers.push(new ShopeeProvider(config.shopee));
-  } else if (config.shopeeScraping) {
+  if (config.shopeeScraping) {
     providers.push(new ShopeeScrapingProvider(config.shopeeScraping));
+  } else if (config.shopee) {
+    providers.push(new ShopeeProvider(config.shopee));
   }
 
   if (config.googleShopping) {

@@ -1,0 +1,44 @@
+{
+  "error": null,
+  "error_msg": null,
+  "total_count": 2,
+  "items": [
+    {
+      "item_basic": {
+        "itemid": 789012,
+        "shopid": 123456,
+        "name": "Cadeira Gamer Pro XYZ",
+        "price": 89990000,
+        "price_min": 89990000,
+        "price_max": 89990000,
+        "image": "br-11134207-test1",
+        "sold": 12,
+        "historical_sold": 42,
+        "shop_name": "Loja XYZ",
+        "shop_location": "São Paulo"
+      },
+      "adsid": null
+    },
+    {
+      "item_basic": {
+        "itemid": 333444,
+        "shopid": 111222,
+        "name": "Mesa Escritório Compacta",
+        "price": 34950000,
+        "price_min": 34950000,
+        "image": "br-11134207-test2",
+        "sold": 5,
+        "historical_sold": 5
+      },
+      "adsid": 999
+    },
+    {
+      "item_basic": {
+        "itemid": 1,
+        "shopid": 2,
+        "name": "Produto Sem Preço",
+        "price": 0
+      }
+    }
+  ]
+}

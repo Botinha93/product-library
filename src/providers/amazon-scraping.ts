@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { clampLimit } from "../http.js";
+import { buildMarketplaceSearchTerms } from "../search-terms.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type AmazonScrapingErrorCode = "scrape_failed" | "blocked" | "circuit_open" | "empty_results";
@@ -49,16 +50,7 @@ export function detectAmazonBlock(html: string): string | null {
 }
 
 export function buildAmazonSearchQuery(input: ProductSearchInput): string {
-  const query = [input.ean, input.gtin, input.brand, input.mpn, input.title]
-    .filter((value): value is string => Boolean(value?.trim()))
-    .join(" ")
-    .trim();
-
-  if (!query) {
-    throw new Error("Amazon scrape search requires at least title, ean, gtin, brand, or mpn");
-  }
-
-  return query;
+  return buildMarketplaceSearchTerms(input).primary;
 }
 
 /**
@@ -77,27 +69,93 @@ export function parseAmazonSearchHtml(
   return parseAmazonJsonLdOffers(html, searchUrl).slice(0, limit);
 }
 
-function parseAmazonSearchCards(html: string, searchUrl: URL): ProductOfferCandidate[] {
-  const offers: ProductOfferCandidate[] = [];
-  const cardPattern =
-    /<div[^>]*\bdata-component-type=["']s-search-result["'][^>]*\bdata-asin=["']([^"']+)["'][^>]*>([\s\S]*?)(?=<div[^>]*\bdata-component-type=["']s-search-result["']|$)/gi;
+/**
+ * Split search HTML into `(asin, cardHtml)` pairs.
+ *
+ * Amazon emits `data-asin` before `data-component-type` and periodically renames
+ * the marker attribute, so cards are located by `data-asin` and the marker is
+ * only used to skip non-product rows when it is present somewhere on the page.
+ */
+function splitAmazonCards(html: string): Array<{ asin: string; cardHtml: string }> {
+  const tagPattern = /<div[^>]*\bdata-asin=["']([^"']*)["'][^>]*>/gi;
+  const tags: Array<{ asin: string; tag: string; start: number; end: number }> = [];
   let match: RegExpExecArray | null;
 
-  while ((match = cardPattern.exec(html)) !== null) {
-    const asin = (match[1] ?? "").trim();
-    const cardHtml = match[2] ?? "";
-    if (!asin || asin === "0") continue;
+  while ((match = tagPattern.exec(html)) !== null) {
+    tags.push({
+      asin: (match[1] ?? "").trim(),
+      tag: match[0],
+      start: match.index,
+      end: match.index + match[0].length,
+    });
+  }
 
-    const title =
-      extractAttr(cardHtml, /<h2[^>]*>[\s\S]*?<a[^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i) ??
-      extractAttr(cardHtml, /<span[^>]*class=["'][^"']*a-text-normal[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+  const isSearchResult = (tag: string) =>
+    /\bdata-(?:component-type|csa-c-content-id)=["'](?:s-search-result|sp-sponsored-result)["']/i.test(
+      tag,
+    );
+  const marked = tags.filter((entry) => isSearchResult(entry.tag));
+  const selected = marked.length > 0 ? marked : tags;
+
+  return selected
+    .filter((entry) => entry.asin && entry.asin !== "0")
+    .map((entry, index) => {
+      const next = selected[index + 1];
+      return { asin: entry.asin, cardHtml: html.slice(entry.end, next ? next.start : html.length) };
+    });
+}
+
+function extractAmazonTitle(cardHtml: string): string | undefined {
+  return (
+    extractAttr(cardHtml, /<h2[^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i) ??
+    extractAttr(cardHtml, /<h2[^>]*\baria-label=["']([^"']+)["']/i) ??
+    extractAttr(cardHtml, /<span[^>]*class=["'][^"']*a-size-base-plus[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ??
+    extractAttr(cardHtml, /<span[^>]*class=["'][^"']*a-text-normal[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ??
+    extractAttr(cardHtml, /<h2[^>]*>([\s\S]*?)<\/h2>/i)
+  );
+}
+
+function extractAmazonPrice(cardHtml: string): number | undefined {
+  // Strikethrough list prices live in `a-text-price`; drop them before matching.
+  const withoutStrikethrough = cardHtml.replace(
+    /<span[^>]*class=["'][^"']*a-text-price[^"']*["'][^>]*>[\s\S]*?<\/span>\s*<\/span>/gi,
+    " ",
+  );
+  const priceText =
+    extractAttr(
+      withoutStrikethrough,
+      /class=["'][^"']*\ba-price\b[^"']*["'][^>]*>\s*<span[^>]*class=["'][^"']*a-offscreen[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
+    ) ??
+    extractAttr(withoutStrikethrough, /<span[^>]*class=["'][^"']*a-offscreen[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ??
+    extractAttr(cardHtml, /<span[^>]*class=["'][^"']*a-offscreen[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+  const fromOffscreen = normalizeAmazonPrice(priceText);
+  if (fromOffscreen != null) return fromOffscreen;
+
+  const whole = extractAttr(
+    withoutStrikethrough,
+    /<span[^>]*class=["'][^"']*a-price-whole[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
+  );
+  if (!whole) return undefined;
+  const fraction = extractAttr(
+    withoutStrikethrough,
+    /<span[^>]*class=["'][^"']*a-price-fraction[^"']*["'][^>]*>([\s\S]*?)<\/span>/i,
+  );
+  return normalizeAmazonPrice(fraction ? `${whole},${fraction}` : whole);
+}
+
+function parseAmazonSearchCards(html: string, searchUrl: URL): ProductOfferCandidate[] {
+  const offers: ProductOfferCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const { asin, cardHtml } of splitAmazonCards(html)) {
+    if (seen.has(asin)) continue;
+
+    const title = extractAmazonTitle(cardHtml);
     if (!title) continue;
 
-    const priceText =
-      extractAttr(cardHtml, /<span[^>]*class=["'][^"']*a-offscreen[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ??
-      extractAttr(cardHtml, /<span[^>]*class=["'][^"']*a-price-whole[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
-    const price = normalizeAmazonPrice(priceText);
+    const price = extractAmazonPrice(cardHtml);
     if (price == null) continue;
+    seen.add(asin);
 
     const href =
       extractHref(cardHtml, /<a[^>]*class=["'][^"']*a-link-normal[^"']*["'][^>]*href=["']([^"']+)["']/i) ??
@@ -232,8 +290,29 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
       this.consecutiveFailures = 0;
     }
 
-    const query = buildAmazonSearchQuery(input);
+    const terms = buildMarketplaceSearchTerms(input);
     const limit = clampLimit(input.limit);
+
+    const offers = await this.collect(terms.primary, limit, threshold);
+    if (offers.length > 0) return offers;
+
+    // A barcode or brand+MPN query often has no listing; retry with plain text.
+    if (terms.fallback) {
+      const fallbackOffers = await this.collect(terms.fallback, limit, threshold);
+      if (fallbackOffers.length > 0) return fallbackOffers;
+    }
+
+    throw new AmazonScrapingSearchError(
+      "empty_results",
+      `No priced Amazon offers found for "${terms.primary}"${terms.fallback ? ` or "${terms.fallback}"` : ""}`,
+    );
+  }
+
+  private async collect(
+    query: string,
+    limit: number,
+    threshold: number,
+  ): Promise<ProductOfferCandidate[]> {
     const url = this.buildSearchUrl(query);
 
     let html: string;
@@ -263,11 +342,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
       throw new AmazonScrapingSearchError("scrape_failed", message);
     }
 
-    const offers = parseAmazonSearchHtml(html, url, limit);
-    if (offers.length === 0) {
-      throw new AmazonScrapingSearchError("empty_results", "No priced Amazon offers found in search HTML");
-    }
-    return offers;
+    return parseAmazonSearchHtml(html, url, limit);
   }
 
   private buildSearchUrl(query: string): URL {

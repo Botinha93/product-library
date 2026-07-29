@@ -13,14 +13,14 @@ const fixtureDir = dirname(fileURLToPath(import.meta.url));
 const fixtureHtml = readFileSync(join(fixtureDir, "google-shopping.fixture.html"), "utf8");
 
 describe("google-shopping", () => {
-  it("buildSearchQuery combines searchable fields", () => {
+  it("buildSearchQuery searches a valid EAN on its own", () => {
     expect(
       buildSearchQuery({
         title: "Cadeira Gamer",
         ean: "7891234567890",
         limit: 5,
       }),
-    ).toBe("7891234567890 Cadeira Gamer");
+    ).toBe("7891234567890");
   });
 
   it("buildSearchQuery throws when no searchable fields", () => {
