@@ -3,6 +3,8 @@ export type ScrapeProxyHooks = {
   onProviderBlock?: () => void | Promise<void>;
   /** Called when the proxy connection / tunnel fails. */
   onConnectionFailure?: () => void | Promise<void>;
+  /** Called after a scrape attempt succeeds (non-block result) for the current proxy. */
+  onScrapeSuccess?: () => void | Promise<void>;
   /**
    * @deprecated Prefer {@link onProviderBlock}. Still invoked for block errors for older callers.
    */
@@ -65,7 +67,9 @@ export async function withProxyRotationOnBlock<T>(
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      return await run();
+      const result = await run();
+      await hooks.onScrapeSuccess?.();
+      return result;
     } catch (error) {
       if (!isRetriableScrapeError(error)) {
         throw error;

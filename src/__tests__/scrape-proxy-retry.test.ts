@@ -72,4 +72,14 @@ describe("scrape-proxy-retry", () => {
     await withProxyRotationOnBlock({ onBlocked, maxProxyRetriesOnBlock: 3 }, run);
     expect(onBlocked).toHaveBeenCalledTimes(1);
   });
+
+  it("calls onScrapeSuccess after a successful attempt", async () => {
+    const onScrapeSuccess = vi.fn();
+    const run = vi.fn().mockResolvedValue("ok");
+
+    const result = await withProxyRotationOnBlock({ onScrapeSuccess, maxProxyRetriesOnBlock: 3 }, run);
+
+    expect(result).toBe("ok");
+    expect(onScrapeSuccess).toHaveBeenCalledTimes(1);
+  });
 });
