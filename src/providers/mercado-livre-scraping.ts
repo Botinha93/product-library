@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { clampLimit } from "../http.js";
-import { buildMarketplaceSearchTerms } from "../search-terms.js";
+import { buildMarketplaceSearchTerms, listMarketplaceSearchAttempts } from "../search-terms.js";
+import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type MercadoLivreScrapingErrorCode =
@@ -19,7 +20,7 @@ export class MercadoLivreScrapingSearchError extends Error {
   }
 }
 
-export type MercadoLivreScrapingProviderConfig = {
+export type MercadoLivreScrapingProviderConfig = ScrapeProxyHooks & {
   /** Collect rendered HTML for a search URL (Playwright). */
   pageCollector: (url: URL, headers: Record<string, string>) => Promise<string>;
   /** Lista search host. Defaults to `https://lista.mercadolivre.com.br`. */
@@ -91,7 +92,7 @@ function parseMercadoLivreCards(html: string, searchUrl: URL): ProductOfferCandi
   const seen = new Set<string>();
 
   const cardPattern =
-    /<(?:li|div)[^>]*class=["'][^"']*ui-search-layout__item[^"']*["'][^>]*>([\s\S]*?)(?=<(?:li|div)[^>]*class=["'][^"']*ui-search-layout__item[^"']*["']|$)/gi;
+    /<(?:li|motion\.li|div)[^>]*class=["'][^"']*(?:ui-search-layout__item|poly-card)[^"']*["'][^>]*>([\s\S]*?)(?=<(?:li|motion\.li|div)[^>]*class=["'][^"']*(?:ui-search-layout__item|poly-card)[^"']*["']|$)/gi;
   let match: RegExpExecArray | null;
 
   while ((match = cardPattern.exec(html)) !== null) {
@@ -114,19 +115,20 @@ function parseMercadoLivreCards(html: string, searchUrl: URL): ProductOfferCandi
 
     // The previous (crossed-out) price is rendered inside <s>; keep only the current one.
     const priceHtml = cardHtml.replace(/<s\b[^>]*>[\s\S]*?<\/s>/gi, " ");
+    const priceScope = extractPolyPriceScope(priceHtml);
     const priceText =
       extractText(
-        priceHtml,
+        priceScope,
         /class=["'][^"']*andes-money-amount__fraction[^"']*["'][^>]*>([\s\S]*?)<\//i,
       ) ??
-      extractText(priceHtml, /class=["'][^"']*price-tag-fraction[^"']*["'][^>]*>([\s\S]*?)<\//i) ??
-      extractText(priceHtml, /R\$\s*[\d.,]+/);
+      extractText(priceScope, /class=["'][^"']*price-tag-fraction[^"']*["'][^>]*>([\s\S]*?)<\//i) ??
+      extractText(priceScope, /R\$\s*[\d.,]+/);
     const cents =
       extractText(
-        priceHtml,
+        priceScope,
         /class=["'][^"']*andes-money-amount__cents[^"']*["'][^>]*>([\s\S]*?)<\//i,
       ) ??
-      extractText(priceHtml, /class=["'][^"']*price-tag-cents[^"']*["'][^>]*>([\s\S]*?)<\//i);
+      extractText(priceScope, /class=["'][^"']*price-tag-cents[^"']*["'][^>]*>([\s\S]*?)<\//i);
     const price = normalizeMercadoLivrePrice(
       cents ? `${stripHtml(priceText ?? "")},${stripHtml(cents)}` : priceText,
     );
@@ -301,21 +303,17 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
       this.consecutiveFailures = 0;
     }
 
-    const terms = buildMarketplaceSearchTerms(input);
+    const attempts = listMarketplaceSearchAttempts(input);
     const limit = clampLimit(input.limit);
 
-    const offers = await this.collect(terms.primary, limit, threshold);
-    if (offers.length > 0) return offers;
-
-    // A barcode or brand+MPN query often has no listing; retry with plain text.
-    if (terms.fallback) {
-      const fallbackOffers = await this.collect(terms.fallback, limit, threshold);
-      if (fallbackOffers.length > 0) return fallbackOffers;
+    for (const query of attempts) {
+      const offers = await this.collect(query, limit, threshold);
+      if (offers.length > 0) return offers;
     }
 
     throw new MercadoLivreScrapingSearchError(
       "empty_results",
-      `No priced Mercado Livre offers found for "${terms.primary}"${terms.fallback ? ` or "${terms.fallback}"` : ""}`,
+      `No priced Mercado Livre offers found for ${attempts.map((q) => `"${q}"`).join(", ")}`,
     );
   }
 
@@ -324,47 +322,74 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     limit: number,
     threshold: number,
   ): Promise<ProductOfferCandidate[]> {
-    const url = this.buildSearchUrl(query);
+    for (const url of this.buildSearchUrls(query)) {
+      const offers = await this.fetchSearchUrl(url, limit, threshold);
+      if (offers.length > 0) return offers;
+    }
+    return [];
+  }
 
-    let html: string;
-    try {
-      const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
-      const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
-      await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+  private async fetchSearchUrl(
+    url: URL,
+    limit: number,
+    threshold: number,
+  ): Promise<ProductOfferCandidate[]> {
+    return withProxyRotationOnBlock(this.config, async () => {
+      let html: string;
+      try {
+        const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
+        const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
+        await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
 
-      html = await this.config.pageCollector(url, {
-        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
-        "accept-encoding": "gzip, deflate, br",
-        referer: "https://www.google.com/",
-        "user-agent": this.userAgent,
-      });
+        html = await this.config.pageCollector(url, {
+          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+          "accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+          "accept-encoding": "gzip, deflate, br",
+          referer: "https://www.google.com/",
+          "user-agent": this.userAgent,
+        });
 
-      const blocked = detectMercadoLivreBlock(html);
-      if (blocked) {
+        const blocked = detectMercadoLivreBlock(html);
+        if (blocked) {
+          throw new MercadoLivreScrapingSearchError("blocked", blocked);
+        }
+        this.consecutiveFailures = 0;
+      } catch (error) {
+        if (error instanceof MercadoLivreScrapingSearchError) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new MercadoLivreScrapingSearchError("scrape_failed", message);
+      }
+
+      return parseMercadoLivreSearchHtml(html, url, limit);
+    }).catch((error) => {
+      if (error instanceof MercadoLivreScrapingSearchError && error.code === "blocked") {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();
-        throw new MercadoLivreScrapingSearchError("blocked", blocked);
       }
-      this.consecutiveFailures = 0;
-    } catch (error) {
-      if (error instanceof MercadoLivreScrapingSearchError) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new MercadoLivreScrapingSearchError("scrape_failed", message);
-    }
-
-    return parseMercadoLivreSearchHtml(html, url, limit);
+      throw error;
+    });
   }
 
-  private buildSearchUrl(query: string): URL {
+  private buildSearchUrls(query: string): URL[] {
+    const urls: URL[] = [];
     const slug = toListaSlug(query);
     if (slug) {
-      return new URL(`/${slug}`, this.listaBaseUrl);
+      urls.push(new URL(`/${slug}`, this.listaBaseUrl));
     }
-    const url = new URL("/s", this.siteBaseUrl);
-    url.searchParams.set("q", query);
-    return url;
+    const queryUrl = new URL("/s", this.siteBaseUrl);
+    queryUrl.searchParams.set("q", query);
+    if (!urls.some((candidate) => candidate.toString() === queryUrl.toString())) {
+      urls.push(queryUrl);
+    }
+    return urls;
   }
+}
+
+function extractPolyPriceScope(cardHtml: string): string {
+  const match = /class=["'][^"']*poly-price__current[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(
+    cardHtml,
+  );
+  return match?.[1] ?? cardHtml;
 }
 
 function extractText(html: string, pattern: RegExp): string | undefined {

@@ -1,5 +1,6 @@
 import { clampLimit } from "../http.js";
-import { buildMarketplaceSearchTerms } from "../search-terms.js";
+import { buildMarketplaceSearchTerms, listMarketplaceSearchAttempts } from "../search-terms.js";
+import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type ShopeeScrapingErrorCode = "scrape_failed" | "blocked" | "circuit_open" | "empty_results";
@@ -14,7 +15,7 @@ export class ShopeeScrapingSearchError extends Error {
   }
 }
 
-export type ShopeeScrapingProviderConfig = {
+export type ShopeeScrapingProviderConfig = ScrapeProxyHooks & {
   /**
    * Collect a search page body (Playwright). Prefer intercepting
    * `/api/v4/search/search_items` and returning that JSON; HTML is accepted as a
@@ -391,21 +392,17 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
       this.consecutiveFailures = 0;
     }
 
-    const terms = buildMarketplaceSearchTerms(input);
+    const attempts = listMarketplaceSearchAttempts(input);
     const limit = clampLimit(input.limit);
 
-    const offers = await this.collect(terms.primary, limit, threshold);
-    if (offers.length > 0) return offers;
-
-    // A barcode or brand+MPN query often has no listing; retry with plain text.
-    if (terms.fallback) {
-      const fallbackOffers = await this.collect(terms.fallback, limit, threshold);
-      if (fallbackOffers.length > 0) return fallbackOffers;
+    for (const query of attempts) {
+      const offers = await this.collect(query, limit, threshold);
+      if (offers.length > 0) return offers;
     }
 
     throw new ShopeeScrapingSearchError(
       "empty_results",
-      `No priced Shopee offers found for "${terms.primary}"${terms.fallback ? ` or "${terms.fallback}"` : ""}`,
+      `No priced Shopee offers found for ${attempts.map((q) => `"${q}"`).join(", ")}`,
     );
   }
 
@@ -416,42 +413,44 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
   ): Promise<ProductOfferCandidate[]> {
     const url = this.buildSearchUrl(query);
 
-    let body: string;
-    try {
-      const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
-      const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
-      await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+    return withProxyRotationOnBlock(this.config, async () => {
+      let body: string;
+      try {
+        const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
+        const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
+        await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
 
-      body = await this.config.pageCollector(url, {
-        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
-        "accept-encoding": "gzip, deflate, br",
-        referer: "https://shopee.com.br/",
-        "user-agent": this.userAgent,
-      });
+        body = await this.config.pageCollector(url, {
+          accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+          "accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+          "accept-encoding": "gzip, deflate, br",
+          referer: "https://shopee.com.br/",
+          "user-agent": this.userAgent,
+        });
 
-      // HTML captcha shell (XHR never fired). JSON anti-bot errors are thrown by the parser.
-      if (!body.trim().startsWith("{") && !body.trim().startsWith("[")) {
-        const blocked = detectShopeeBlock(body);
-        if (blocked) {
-          throw new ShopeeScrapingSearchError("blocked", blocked);
+        // HTML captcha shell (XHR never fired). JSON anti-bot errors are thrown by the parser.
+        if (!body.trim().startsWith("{") && !body.trim().startsWith("[")) {
+          const blocked = detectShopeeBlock(body);
+          if (blocked) {
+            throw new ShopeeScrapingSearchError("blocked", blocked);
+          }
         }
-      }
 
-      const offers = parseShopeeSearchBody(body, url, limit);
-      this.consecutiveFailures = 0;
-      return offers;
-    } catch (error) {
-      if (error instanceof ShopeeScrapingSearchError) {
-        if (error.code === "blocked") {
-          this.consecutiveFailures += 1;
-          if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();
-        }
-        throw error;
+        const offers = parseShopeeSearchBody(body, url, limit);
+        this.consecutiveFailures = 0;
+        return offers;
+      } catch (error) {
+        if (error instanceof ShopeeScrapingSearchError) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new ShopeeScrapingSearchError("scrape_failed", message);
       }
-      const message = error instanceof Error ? error.message : String(error);
-      throw new ShopeeScrapingSearchError("scrape_failed", message);
-    }
+    }).catch((error) => {
+      if (error instanceof ShopeeScrapingSearchError && error.code === "blocked") {
+        this.consecutiveFailures += 1;
+        if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();
+      }
+      throw error;
+    });
   }
 
   private buildSearchUrl(query: string): URL {

@@ -4,6 +4,7 @@ export * from "./http.js";
 export * from "./rate-limiter.js";
 export * from "./search-terms.js";
 export * from "./browser-scraping-queue.js";
+export * from "./scrape-proxy-retry.js";
 export * from "./google-shopping-queue.js";
 export * from "./search-all.js";
 export * from "./client.js";

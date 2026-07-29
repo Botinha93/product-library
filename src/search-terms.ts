@@ -22,6 +22,24 @@ export type MarketplaceSearchTerms = {
 };
 
 /**
+ * Strip ERP dimension tokens (80G/M2, 1,60M, 500ml, etc.) so marketplaces can
+ * match the generic product name when the full SKU-like title returns nothing.
+ */
+export function simplifySearchQuery(query: string): string | undefined {
+  const simplified = query
+    .replace(/\b\d+\s*g\s*\/\s*m\s*2\b/gi, " ")
+    .replace(/\b\d+[,.]\d+m\b/gi, " ")
+    .replace(/\b\d+[,.]?\d*\s*m(?:\s*2|²)?\b/gi, " ")
+    .replace(/\b\d+[,.]?\d*\s*(?:cm|mm|kg|g|ml|l|un|und)\b/gi, " ")
+    .replace(/\b\d+\s*x\s*\d+\s*(?:cm|mm|m)?\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (simplified.length < 3 || simplified === query.trim()) return undefined;
+  return simplified;
+}
+
+/**
  * Build marketplace search terms from a product input.
  *
  * Identifiers and free text are kept in separate attempts: concatenating a
@@ -49,4 +67,23 @@ export function buildMarketplaceSearchTerms(input: ProductSearchInput): Marketpl
 
   const fallback = textQuery && textQuery !== primary ? textQuery : undefined;
   return fallback ? { primary, fallback } : { primary };
+}
+
+/** Ordered search attempts from most specific to broadest. */
+export function listMarketplaceSearchAttempts(input: ProductSearchInput): string[] {
+  const { primary, fallback } = buildMarketplaceSearchTerms(input);
+  const attempts: string[] = [primary];
+
+  if (fallback && !attempts.includes(fallback)) {
+    attempts.push(fallback);
+  }
+
+  for (const candidate of [fallback ?? primary, primary]) {
+    const simplified = simplifySearchQuery(candidate);
+    if (simplified && !attempts.includes(simplified)) {
+      attempts.push(simplified);
+    }
+  }
+
+  return attempts;
 }

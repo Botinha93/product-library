@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { clampLimit, fetchWithRetry } from "../http.js";
 import { buildMarketplaceSearchTerms } from "../search-terms.js";
+import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
 import {
   type ProductOfferCandidate,
   type ProductSearchInput,
@@ -103,7 +104,7 @@ export type GoogleShoppingEvidence = {
 /**
  * Configuration for the Google Shopping scraping provider.
  */
-export type GoogleShoppingProviderConfig = {
+export type GoogleShoppingProviderConfig = ScrapeProxyHooks & {
   /** LLM extractor used to turn scraped evidence into structured offers. */
   extractor: GoogleShoppingExtractor;
   /** Search endpoint override. Defaults to `https://www.google.com/search`. */
@@ -190,8 +191,7 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
     const limit = clampLimit(input.limit);
     const url = this.buildSearchUrl(query, limit);
 
-    let html: string;
-    try {
+    const html = await withProxyRotationOnBlock(this.config, async () => {
       const headers = {
         accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "accept-language": this.language,
@@ -200,38 +200,48 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
       const minDelay = Math.max(0, this.config.minDelayMs ?? 1_500);
       const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 4_000);
       await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
-      if (this.config.htmlProvider) {
-        html = await this.config.htmlProvider(url, headers);
-      } else {
-      const response = await (this.config.fetchImpl
-        ? this.fetchImpl(url, {
-            headers,
-          })
-        : fetchWithRetry(this.source, url, {
-            headers,
-          }));
 
-      if (!response.ok) {
-        throw new GoogleShoppingSearchError(
-          "scrape_failed",
-          `HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`,
-        );
-      }
+      let pageHtml: string;
+      try {
+        if (this.config.htmlProvider) {
+          pageHtml = await this.config.htmlProvider(url, headers);
+        } else {
+          const response = await (this.config.fetchImpl
+            ? this.fetchImpl(url, {
+                headers,
+              })
+            : fetchWithRetry(this.source, url, {
+                headers,
+              }));
 
-      html = await response.text();
+          if (!response.ok) {
+            throw new GoogleShoppingSearchError(
+              "scrape_failed",
+              `HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`,
+            );
+          }
+
+          pageHtml = await response.text();
+        }
+
+        const blocked = detectGoogleShoppingBlock(pageHtml);
+        if (blocked) {
+          throw new GoogleShoppingSearchError("blocked", blocked);
+        }
+        this.consecutiveFailures = 0;
+        return pageHtml;
+      } catch (error) {
+        if (error instanceof GoogleShoppingSearchError) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new GoogleShoppingSearchError("scrape_failed", message);
       }
-      const blocked = detectGoogleShoppingBlock(html);
-      if (blocked) {
+    }).catch((error) => {
+      if (error instanceof GoogleShoppingSearchError && error.code === "blocked") {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();
-        throw new GoogleShoppingSearchError("blocked", blocked);
       }
-      this.consecutiveFailures = 0;
-    } catch (error) {
-      if (error instanceof GoogleShoppingSearchError) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new GoogleShoppingSearchError("scrape_failed", message);
-    }
+      throw error;
+    });
 
     const evidence = extractGoogleShoppingEvidence(html, url, this.maxEvidenceChars);
     const prompt = buildGoogleShoppingExtractionPrompt({

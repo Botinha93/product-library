@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildMarketplaceSearchTerms, isLikelyGtin } from "../search-terms.js";
+import {
+  buildMarketplaceSearchTerms,
+  isLikelyGtin,
+  listMarketplaceSearchAttempts,
+  simplifySearchQuery,
+} from "../search-terms.js";
 
 describe("search-terms", () => {
   it("accepts only GTIN-shaped identifiers", () => {
@@ -36,5 +41,20 @@ describe("search-terms", () => {
 
   it("throws when nothing is searchable", () => {
     expect(() => buildMarketplaceSearchTerms({ limit: 5 })).toThrow();
+  });
+
+  it("simplifySearchQuery strips ERP dimensions", () => {
+    expect(simplifySearchQuery("PLASTICO CANELA EMBALAGEM 80G/M2 1,60M")).toBe(
+      "PLASTICO CANELA EMBALAGEM",
+    );
+  });
+
+  it("listMarketplaceSearchAttempts adds a simplified title fallback", () => {
+    expect(
+      listMarketplaceSearchAttempts({
+        title: "PLASTICO CANELA EMBALAGEM 80G/M2 1,60M",
+        limit: 5,
+      }),
+    ).toEqual(["PLASTICO CANELA EMBALAGEM 80G/M2 1,60M", "PLASTICO CANELA EMBALAGEM"]);
   });
 });
