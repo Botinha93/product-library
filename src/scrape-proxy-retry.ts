@@ -11,8 +11,14 @@ export type ScrapeProxyHooks = {
    * @deprecated Prefer {@link onProviderBlock}. Still invoked for block errors for older callers.
    */
   onBlocked?: () => void | Promise<void>;
-  /** How many proxy IPs to try when a scrape fails due to blocks or proxy errors. */
+  /**
+   * How many proxy IPs to try when a scrape fails due to blocks or proxy errors.
+   * `0` (or omitted with an explicit 0 configured) means keep rotating until the
+   * scrape succeeds, a non-retriable error occurs, or the caller aborts.
+   */
   maxProxyRetriesOnBlock?: number;
+  /** Called before each retry so an operator can see continued rotation. */
+  onRotationAttempt?: (detail: { attempt: number; reason: string }) => void;
 };
 
 /** Thrown when free-proxy mode requires a proxy but the pool has none available. */
@@ -57,16 +63,19 @@ export function isRetriableScrapeError(error: unknown): boolean {
  * Run a scrape attempt and rotate proxy when the marketplace blocks the current IP
  * or the proxy connection fails.
  *
- * Retries up to `maxProxyRetriesOnBlock` times (default 5). Only the last failure
- * is rethrown so callers can record a per-provider miss without dead-ending the job.
+ * `maxProxyRetriesOnBlock` of `0` (the default) keeps rotating: a blocked IP is
+ * replaced and the scrape continues. The loop ends only on success, a
+ * non-retriable error, or caller abort — a fixed attempt count would abandon a
+ * product just because a handful of public IPs happened to be blocked.
  */
 export async function withProxyRotationOnBlock<T>(
   hooks: ScrapeProxyHooks,
   run: () => Promise<T>,
   control: { signal?: AbortSignal } = {},
 ): Promise<T> {
-  const maxAttempts = Math.max(1, hooks.maxProxyRetriesOnBlock ?? 5);
-  let lastError: unknown;
+  const configured = hooks.maxProxyRetriesOnBlock ?? 0;
+  const unlimited = configured <= 0;
+  const maxAttempts = unlimited ? Number.POSITIVE_INFINITY : configured;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     throwIfAborted(control.signal);
@@ -78,21 +87,25 @@ export async function withProxyRotationOnBlock<T>(
       if (!isRetriableScrapeError(error)) {
         throw error;
       }
-      lastError = error;
       throwIfAborted(control.signal);
-      if (attempt < maxAttempts - 1) {
-        if (isBlockedScrapeError(error)) {
-          await (hooks.onProviderBlock ?? hooks.onBlocked)?.();
-        } else {
-          await hooks.onConnectionFailure?.();
-          // Fall back to legacy onBlocked when only that hook is wired.
-          if (!hooks.onConnectionFailure) {
-            await hooks.onBlocked?.();
-          }
+      const isLastAttempt = !unlimited && attempt >= maxAttempts - 1;
+      if (isLastAttempt) throw error;
+      hooks.onRotationAttempt?.({
+        attempt: attempt + 1,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      if (isBlockedScrapeError(error)) {
+        await (hooks.onProviderBlock ?? hooks.onBlocked)?.();
+      } else {
+        await hooks.onConnectionFailure?.();
+        // Fall back to legacy onBlocked when only that hook is wired.
+        if (!hooks.onConnectionFailure) {
+          await hooks.onBlocked?.();
         }
       }
     }
   }
 
-  throw lastError;
+  // Unreachable when unlimited; kept for the bounded path's type completeness.
+  throw new Error("proxy rotation exhausted without a result");
 }

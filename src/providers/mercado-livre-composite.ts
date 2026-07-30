@@ -1,4 +1,10 @@
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
+import type {
+  EmptySearchDetail,
+  ProductOfferCandidate,
+  ProductSearchControl,
+  ProductSearchInput,
+  ProductSearchProvider,
+} from "../types.js";
 import type { MercadoLivreProvider } from "./mercado-livre.js";
 import type { MercadoLivreScrapingProvider } from "./mercado-livre-scraping.js";
 
@@ -80,10 +86,12 @@ export function mergeMercadoLivreOffers(
  */
 export class MercadoLivreCompositeProvider implements ProductSearchProvider {
   readonly source = "mercadolivre" as const;
+  /** The scraping half drives Chromium, so the composite counts as browser work. */
+  readonly usesBrowser = true;
 
   constructor(private readonly config: MercadoLivreCompositeProviderConfig) {}
 
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     const tolerateProviderFailure = async (promise: Promise<ProductOfferCandidate[]>) => {
       try {
         return await promise;

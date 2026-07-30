@@ -3,7 +3,13 @@ import { clampLimit } from "../http.js";
 import { buildMarketplaceSearchTerms, listMarketplaceSearchAttempts } from "../search-terms.js";
 import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
 import { abortableDelay, throwIfAborted } from "../abort.js";
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
+import type {
+  EmptySearchDetail,
+  ProductOfferCandidate,
+  ProductSearchControl,
+  ProductSearchInput,
+  ProductSearchProvider,
+} from "../types.js";
 
 export type MercadoLivreScrapingErrorCode =
   | "scrape_failed"
@@ -277,6 +283,8 @@ export function normalizeMercadoLivrePrice(
  */
 export class MercadoLivreScrapingProvider implements ProductSearchProvider {
   readonly source = "mercadolivre" as const;
+  /** Drives Chromium — the caller serializes these per site. */
+  readonly usesBrowser = true;
 
   private readonly listaBaseUrl: string;
   private readonly siteBaseUrl: string;
@@ -290,7 +298,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     this.userAgent = config.userAgent ?? DEFAULT_USER_AGENT;
   }
 
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     throwIfAborted(control.signal);
     const threshold = this.config.circuitFailureThreshold ?? 3;
     const cooldown = this.config.circuitCooldownMs ?? 3_600_000;
@@ -308,22 +316,51 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     const attempts = listMarketplaceSearchAttempts(input);
     const limit = clampLimit(input.limit);
 
+    // Accumulate across query variants: a later attempt failing must never discard
+    // what an earlier one already found.
+    const collected: ProductOfferCandidate[] = [];
+    let lastQuery = attempts[0] ?? "";
+    let lastError: unknown;
+
     for (const query of attempts) {
-      const offers = await this.collect(query, limit, threshold, control);
-      if (offers.length > 0) return offers;
+      lastQuery = query;
+      try {
+        const offers = await this.collect(query, limit, threshold, control);
+        if (offers.length > 0) {
+          control.onOffers?.(offers);
+          collected.push(...offers);
+          break;
+        }
+      } catch (error) {
+        // Keep partial results on cancellation; only a total miss surfaces the error.
+        if (control.signal?.aborted) {
+          if (collected.length > 0) break;
+          throw error;
+        }
+        lastError = error;
+      }
     }
 
-    throw new MercadoLivreScrapingSearchError(
-      "empty_results",
-      `No priced Mercado Livre offers found for ${attempts.map((q) => `"${q}"`).join(", ")}`,
-    );
+    if (collected.length === 0) {
+      if (lastError) throw lastError;
+      // The page loaded and nothing matched — a query defect, not a scrape failure.
+      control.onEmpty?.({
+        source: this.source,
+        reason: "no_results_on_page",
+        query: lastQuery,
+        attempts,
+        url: this.buildSearchUrls(lastQuery)[0]?.toString(),
+      });
+    }
+
+    return collected;
   }
 
   private async collect(
     query: string,
     limit: number,
     threshold: number,
-    control: { signal?: AbortSignal },
+    control: ProductSearchControl,
   ): Promise<ProductOfferCandidate[]> {
     for (const url of this.buildSearchUrls(query)) {
       const offers = await this.fetchSearchUrl(url, limit, threshold, control);
@@ -336,7 +373,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     url: URL,
     limit: number,
     threshold: number,
-    control: { signal?: AbortSignal },
+    control: ProductSearchControl,
   ): Promise<ProductOfferCandidate[]> {
     return withProxyRotationOnBlock(this.config, async () => {
       let html: string;

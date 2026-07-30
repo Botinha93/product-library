@@ -1,5 +1,5 @@
-import { runGoogleShoppingExclusive } from "./google-shopping-queue.js";
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "./types.js";
+import { runBrowserScrapingExclusive } from "./browser-scraping-queue.js";
+import type { ProductOfferCandidate, ProductSearchControl, ProductSearchInput, ProductSearchProvider } from "./types.js";
 
 /**
  * Result of searching multiple providers concurrently.
@@ -19,10 +19,15 @@ export type SearchAllProvidersResult = {
 async function searchProvider(
   provider: ProductSearchProvider,
   input: ProductSearchInput,
-  control: { signal?: AbortSignal },
+  control: ProductSearchControl,
 ): Promise<ProductOfferCandidate[]> {
-  if (provider.source === "googleshopping") {
-    return runGoogleShoppingExclusive(() => provider.search(input, control), control);
+  // Browser work is serialized per site, not per process, and the decision comes
+  // from the provider's own capability flag rather than a hardcoded source name.
+  if (provider.usesBrowser) {
+    return runBrowserScrapingExclusive(() => provider.search(input, control), {
+      signal: control.signal,
+      site: provider.source,
+    });
   }
   return provider.search(input, control);
 }
@@ -30,12 +35,13 @@ async function searchProvider(
 /**
  * Search all providers concurrently and collect partial failures.
  *
- * Google Shopping runs through a process-wide serial queue (concurrency=1).
+ * Browser-backed providers are serialized per marketplace; different marketplaces
+ * run in parallel up to the configured global browser concurrency.
  */
 export async function searchAllProviders(
   providers: ProductSearchProvider[],
   input: ProductSearchInput,
-  control: { signal?: AbortSignal } = {},
+  control: ProductSearchControl = {},
 ): Promise<SearchAllProvidersResult> {
   const settled = await Promise.allSettled(
     providers.map((provider) => searchProvider(provider, input, control)),

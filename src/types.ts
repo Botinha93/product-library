@@ -63,13 +63,57 @@ export type ProductOfferCandidate = {
 };
 
 /**
+ * Why a provider returned no offers even though the scrape itself succeeded.
+ *
+ * This is a search-quality signal, not a failure: the page loaded, the IP was not
+ * blocked, and nothing matched. Callers surface it so the query can be fixed.
+ */
+export type EmptySearchReason =
+  | "no_results_on_page"
+  | "extractor_returned_nothing"
+  | "all_offers_rejected";
+
+export type EmptySearchDetail = {
+  source: MarketplaceSource;
+  reason: EmptySearchReason;
+  /** Query actually sent to the marketplace. */
+  query: string;
+  /** Every query variant attempted. */
+  attempts: string[];
+  /** URL of the last page inspected, when the provider scrapes pages. */
+  url?: string;
+  /** Size of the evidence handed to an extractor, when applicable. */
+  evidenceChars?: number;
+};
+
+/**
+ * Cancellation and incremental-result plumbing passed to every provider search.
+ */
+export type ProductSearchControl = {
+  signal?: AbortSignal;
+  /**
+   * Called with each batch of offers as soon as it is parsed. Lets a caller keep
+   * partial results when a later search-term attempt fails or is cancelled —
+   * prospected data is never thrown away because a subsequent step failed.
+   */
+  onOffers?: (offers: ProductOfferCandidate[]) => void;
+  /** Called when the scrape succeeded but produced nothing. */
+  onEmpty?: (detail: EmptySearchDetail) => void;
+};
+
+/**
  * Contract implemented by every marketplace adapter.
  */
 export interface ProductSearchProvider {
   /** Marketplace identifier for this provider. */
   readonly source: MarketplaceSource;
+  /**
+   * True when this provider drives a real browser, so the caller can serialize it
+   * per site. Derived from configuration rather than assumed per source.
+   */
+  readonly usesBrowser?: boolean;
   /** Search for product or offer candidates using the normalized input shape. */
-  search(input: ProductSearchInput, control?: { signal?: AbortSignal }): Promise<ProductOfferCandidate[]>;
+  search(input: ProductSearchInput, control?: ProductSearchControl): Promise<ProductOfferCandidate[]>;
   /** Fetch a single product or offer by provider-specific ID, when supported. */
   getById?(id: string): Promise<ProductOfferCandidate | null>;
 }

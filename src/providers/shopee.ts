@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import { clampLimit, fetchJson } from "../http.js";
 import type { AccessTokenProvider } from "../auth.js";
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
+import type {
+  EmptySearchDetail,
+  ProductOfferCandidate,
+  ProductSearchControl,
+  ProductSearchInput,
+  ProductSearchProvider,
+} from "../types.js";
 
 type ShopeeSearchResponse = {
   response?: {
@@ -87,6 +93,8 @@ export type ShopeeSignV2Input = {
 export class ShopeeProvider implements ProductSearchProvider {
   /** Normalized source identifier used in results and errors. */
   readonly source = "shopee" as const;
+  /** Official HTTP API — no browser, so it never enters the browser queue. */
+  readonly usesBrowser = false;
 
   private readonly baseUrl: string;
 
@@ -97,7 +105,7 @@ export class ShopeeProvider implements ProductSearchProvider {
   /**
    * Search Shopee product items by brand, MPN, and title.
    */
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     const itemName = [input.brand, input.mpn, input.title]
       .filter((value): value is string => Boolean(value?.trim()))
       .join(" ")
@@ -118,9 +126,11 @@ export class ShopeeProvider implements ProductSearchProvider {
     }
 
     const data = await fetchJson<ShopeeSearchResponse>(this.source, url, { signal: control.signal });
-    return (data.response?.item_list ?? data.item_list ?? [])
+    const offers = (data.response?.item_list ?? data.item_list ?? [])
       .map(mapShopeeItem)
       .filter((item): item is ProductOfferCandidate => item !== null);
+    control.onOffers?.(offers);
+    return offers;
   }
 
   private async resolveAccessToken(): Promise<string> {

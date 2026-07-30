@@ -4,7 +4,9 @@ import { buildMarketplaceSearchTerms } from "../search-terms.js";
 import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
 import { abortableDelay, throwIfAborted } from "../abort.js";
 import {
+  type EmptySearchDetail,
   type ProductOfferCandidate,
+  type ProductSearchControl,
   type ProductSearchInput,
   type ProductSearchProvider,
 } from "../types.js";
@@ -157,6 +159,8 @@ const DEFAULT_USER_AGENT =
 export class GoogleShoppingProvider implements ProductSearchProvider {
   /** Normalized source identifier used in results and errors. */
   readonly source = "googleshopping" as const;
+  /** Drives Chromium — the caller serializes these per site. */
+  readonly usesBrowser = true;
 
   private readonly baseUrl: string;
   private readonly country: string;
@@ -179,7 +183,7 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
   /**
    * Search Google Shopping, extract page evidence, and normalize LLM-extracted offers.
    */
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     throwIfAborted(control.signal);
     const threshold = this.config.circuitFailureThreshold ?? 3;
     const cooldown = this.config.circuitCooldownMs ?? 300_000;
@@ -285,14 +289,35 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
       throw new GoogleShoppingSearchError("parse_error", message);
     }
 
+    const emptyDetail = (reason: EmptySearchDetail["reason"]): EmptySearchDetail => ({
+      source: this.source,
+      reason,
+      query,
+      attempts: [query],
+      url: url.toString(),
+      evidenceChars: evidence.text.length,
+    });
+
+    // A clean scrape that yields nothing is a search-quality problem, not a failure:
+    // the page loaded and the IP was not blocked. Reporting it as an error made a bad
+    // query indistinguishable from a block and kept the product queued forever.
     if (extracted.length === 0) {
-      throw new GoogleShoppingSearchError("llm_empty", "Extractor returned no offers from evidence");
+      control.onEmpty?.(emptyDetail("extractor_returned_nothing"));
+      return [];
     }
 
-    return extracted
+    const offers = extracted
       .map((item, index) => mapGoogleShoppingOffer(item, index, query, url.toString()))
       .filter((item): item is ProductOfferCandidate => item !== null)
       .slice(0, limit);
+
+    if (offers.length === 0) {
+      control.onEmpty?.(emptyDetail("all_offers_rejected"));
+      return [];
+    }
+
+    control.onOffers?.(offers);
+    return offers;
   }
 
   private buildSearchUrl(query: string, limit: number): URL {

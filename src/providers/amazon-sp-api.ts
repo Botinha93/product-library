@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import { clampLimit, fetchJson } from "../http.js";
 import type { AccessTokenProvider } from "../auth.js";
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
+import type {
+  EmptySearchDetail,
+  ProductOfferCandidate,
+  ProductSearchControl,
+  ProductSearchInput,
+  ProductSearchProvider,
+} from "../types.js";
 
 type AmazonCatalogResponse = {
   items?: AmazonCatalogItem[];
@@ -62,6 +68,8 @@ export type AmazonSpApiProviderConfig = {
 export class AmazonSpApiProvider implements ProductSearchProvider {
   /** Normalized source identifier used in results and errors. */
   readonly source = "amazon" as const;
+  /** Official HTTP API — no browser, so it never enters the browser queue. */
+  readonly usesBrowser = false;
 
   private readonly region: string;
   private readonly endpoint: string;
@@ -74,7 +82,7 @@ export class AmazonSpApiProvider implements ProductSearchProvider {
   /**
    * Search Amazon catalog items by EAN/GTIN or keyword fields.
    */
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     const lwaAccessToken = await this.resolveLwaToken();
     const url = new URL("/catalog/2022-04-01/items", this.endpoint);
 
@@ -116,7 +124,9 @@ export class AmazonSpApiProvider implements ProductSearchProvider {
       signal: control.signal,
     });
 
-    return (data.items ?? []).map(mapAmazonCatalogItem);
+    const offers = (data.items ?? []).map(mapAmazonCatalogItem);
+    control.onOffers?.(offers);
+    return offers;
   }
 
   private async resolveLwaToken(): Promise<string> {

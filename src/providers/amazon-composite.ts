@@ -1,4 +1,10 @@
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
+import type {
+  EmptySearchDetail,
+  ProductOfferCandidate,
+  ProductSearchControl,
+  ProductSearchInput,
+  ProductSearchProvider,
+} from "../types.js";
 import type { AmazonSpApiProvider } from "./amazon-sp-api.js";
 import type { AmazonScrapingProvider } from "./amazon-scraping.js";
 
@@ -76,10 +82,12 @@ export function mergeAmazonOffers(
  */
 export class AmazonCompositeProvider implements ProductSearchProvider {
   readonly source = "amazon" as const;
+  /** The scraping half drives Chromium, so the composite counts as browser work. */
+  readonly usesBrowser = true;
 
   constructor(private readonly config: AmazonCompositeProviderConfig) {}
 
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     const tolerateProviderFailure = async (promise: Promise<ProductOfferCandidate[]>) => {
       try {
         return await promise;

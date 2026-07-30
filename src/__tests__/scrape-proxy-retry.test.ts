@@ -95,4 +95,56 @@ describe("scrape-proxy-retry", () => {
     expect(result).toBe("ok");
     expect(onScrapeSuccess).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps rotating past any fixed count when unlimited (0)", async () => {
+    const onProviderBlock = vi.fn();
+    let attempts = 0;
+    const run = vi.fn(async () => {
+      attempts += 1;
+      // Far more blocks than the old hardcoded ceiling of 5.
+      if (attempts < 12) throw { code: "blocked", message: "captcha" };
+      return "ok";
+    });
+
+    const result = await withProxyRotationOnBlock({ onProviderBlock, maxProxyRetriesOnBlock: 0 }, run);
+
+    expect(result).toBe("ok");
+    expect(run).toHaveBeenCalledTimes(12);
+    expect(onProviderBlock).toHaveBeenCalledTimes(11);
+  });
+
+  it("defaults to unlimited rotation when no cap is configured", async () => {
+    let attempts = 0;
+    const run = vi.fn(async () => {
+      attempts += 1;
+      if (attempts < 8) throw new Error("net::ERR_TUNNEL_CONNECTION_FAILED");
+      return "ok";
+    });
+
+    await expect(withProxyRotationOnBlock({}, run)).resolves.toBe("ok");
+    expect(run).toHaveBeenCalledTimes(8);
+  });
+
+  it("stops at the configured cap and surfaces the last error", async () => {
+    const run = vi.fn().mockRejectedValue({ code: "blocked", message: "captcha" });
+
+    await expect(
+      withProxyRotationOnBlock({ maxProxyRetriesOnBlock: 3 }, run),
+    ).rejects.toMatchObject({ code: "blocked" });
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("reports each rotation attempt so endless rotation is visible", async () => {
+    const onRotationAttempt = vi.fn();
+    let attempts = 0;
+    const run = vi.fn(async () => {
+      attempts += 1;
+      if (attempts < 3) throw { code: "blocked", message: "captcha" };
+      return "ok";
+    });
+
+    await withProxyRotationOnBlock({ onRotationAttempt, maxProxyRetriesOnBlock: 0 }, run);
+
+    expect(onRotationAttempt.mock.calls.map(([detail]) => detail.attempt)).toEqual([1, 2]);
+  });
 });

@@ -1,6 +1,12 @@
 import { clampLimit, fetchJson } from "../http.js";
 import type { AccessTokenProvider } from "../auth.js";
-import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
+import type {
+  EmptySearchDetail,
+  ProductOfferCandidate,
+  ProductSearchControl,
+  ProductSearchInput,
+  ProductSearchProvider,
+} from "../types.js";
 
 type MercadoLivreSearchResponse = {
   results?: MercadoLivreItem[];
@@ -51,6 +57,8 @@ export type MercadoLivreProviderConfig = {
 export class MercadoLivreProvider implements ProductSearchProvider {
   /** Normalized source identifier used in results and errors. */
   readonly source = "mercadolivre" as const;
+  /** Official HTTP API — no browser, so it never enters the browser queue. */
+  readonly usesBrowser = false;
 
   private readonly siteId: string;
   private readonly baseUrl: string;
@@ -67,7 +75,7 @@ export class MercadoLivreProvider implements ProductSearchProvider {
   /**
    * Search Mercado Livre using EAN, GTIN, brand, MPN, and title as a combined query.
    */
-  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: ProductSearchControl = {}): Promise<ProductOfferCandidate[]> {
     const token = await this.resolveToken();
     const query = buildSearchQuery(input);
     const url = new URL(`/sites/${this.siteId}/search`, this.baseUrl);
@@ -89,7 +97,9 @@ export class MercadoLivreProvider implements ProductSearchProvider {
     }
 
     const data = await fetchJson<MercadoLivreSearchResponse>(this.source, url, { ...authInit(token), signal: control.signal });
-    return (data.results ?? []).map(mapMercadoLivreItem);
+    const offers = (data.results ?? []).map(mapMercadoLivreItem);
+    control.onOffers?.(offers);
+    return offers;
   }
 
   /**
