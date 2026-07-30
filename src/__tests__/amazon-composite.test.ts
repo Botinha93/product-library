@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mergeAmazonOffers } from "../providers/amazon-composite.js";
-import type { ProductOfferCandidate } from "../types.js";
+import { AmazonCompositeProvider, mergeAmazonOffers } from "../providers/amazon-composite.js";
+import type { ProductOfferCandidate, ProductSearchProvider } from "../types.js";
 
 function offer(
   partial: Partial<ProductOfferCandidate> & Pick<ProductOfferCandidate, "externalId" | "title">,
@@ -14,6 +14,21 @@ function offer(
 }
 
 describe("amazon-composite", () => {
+  it("does not swallow cancellation from either child provider", async () => {
+    const controller = new AbortController();
+    const cancelled = new Error("provider budget expired");
+    const scraping: ProductSearchProvider = {
+      source: "amazon",
+      search: async (_input, control) => new Promise((_resolve, reject) => {
+        control?.signal?.addEventListener("abort", () => reject(control.signal?.reason), { once: true });
+      }),
+    };
+    const composite = new AmazonCompositeProvider({ scraping: scraping as never });
+    const pending = composite.search({ title: "Cadeira" }, { signal: controller.signal });
+    controller.abort(cancelled);
+    await expect(pending).rejects.toBe(cancelled);
+  });
+
   it("returns scraped offers unchanged when API list is empty", () => {
     const scraped = [offer({ externalId: "B0AAA", title: "Cadeira", price: 100 })];
     expect(mergeAmazonOffers(scraped, [])).toEqual(scraped);

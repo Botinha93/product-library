@@ -80,9 +80,17 @@ export class AmazonCompositeProvider implements ProductSearchProvider {
   constructor(private readonly config: AmazonCompositeProviderConfig) {}
 
   async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
-    const scrapedPromise = this.config.scraping.search(input, control).catch(() => [] as ProductOfferCandidate[]);
+    const tolerateProviderFailure = async (promise: Promise<ProductOfferCandidate[]>) => {
+      try {
+        return await promise;
+      } catch (error) {
+        if (control.signal?.aborted) throw control.signal.reason ?? error;
+        return [] as ProductOfferCandidate[];
+      }
+    };
+    const scrapedPromise = tolerateProviderFailure(this.config.scraping.search(input, control));
     const apiPromise = this.config.api
-      ? this.config.api.search(input, control).catch(() => [] as ProductOfferCandidate[])
+      ? tolerateProviderFailure(this.config.api.search(input, control))
       : Promise.resolve([] as ProductOfferCandidate[]);
 
     const [scraped, apiOffers] = await Promise.all([scrapedPromise, apiPromise]);
