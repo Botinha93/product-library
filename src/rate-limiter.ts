@@ -1,4 +1,5 @@
 import type { MarketplaceSource } from "./types.js";
+import { abortableDelay, throwIfAborted } from "./abort.js";
 
 /**
  * Token-bucket rate limiter for a single marketplace provider.
@@ -15,7 +16,8 @@ export class TokenBucketRateLimiter {
     this.lastRefillMs = Date.now();
   }
 
-  async acquire(): Promise<void> {
+  async acquire(signal?: AbortSignal): Promise<void> {
+    throwIfAborted(signal);
     this.refill();
     if (this.tokens >= 1) {
       this.tokens -= 1;
@@ -24,7 +26,7 @@ export class TokenBucketRateLimiter {
 
     const deficit = 1 - this.tokens;
     const waitMs = Math.ceil(deficit / this.refillPerMs);
-    await sleep(waitMs);
+    await abortableDelay(waitMs, signal);
     this.refill();
     this.tokens = Math.max(0, this.tokens - 1);
   }
@@ -59,13 +61,9 @@ export function configureProviderRateLimits(rpm: ProviderRateLimitRpm): void {
   }
 }
 
-export async function acquireProviderRateLimit(source: MarketplaceSource): Promise<void> {
+export async function acquireProviderRateLimit(source: MarketplaceSource, signal?: AbortSignal): Promise<void> {
   const bucket = buckets.get(source);
   if (bucket) {
-    await bucket.acquire();
+    await bucket.acquire(signal);
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

@@ -97,7 +97,7 @@ export class ShopeeProvider implements ProductSearchProvider {
   /**
    * Search Shopee product items by brand, MPN, and title.
    */
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
     const itemName = [input.brand, input.mpn, input.title]
       .filter((value): value is string => Boolean(value?.trim()))
       .join(" ")
@@ -117,7 +117,7 @@ export class ShopeeProvider implements ProductSearchProvider {
       url.searchParams.set("offset", String(Math.max(0, input.offset)));
     }
 
-    const data = await fetchJson<ShopeeSearchResponse>(this.source, url);
+    const data = await fetchJson<ShopeeSearchResponse>(this.source, url, { signal: control.signal });
     return (data.response?.item_list ?? data.item_list ?? [])
       .map(mapShopeeItem)
       .filter((item): item is ProductOfferCandidate => item !== null);

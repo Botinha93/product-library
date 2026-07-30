@@ -1,3 +1,5 @@
+import { throwIfAborted } from "./abort.js";
+
 export type ScrapeProxyHooks = {
   /** Called when the marketplace returns a captcha / block page for the current IP. */
   onProviderBlock?: () => void | Promise<void>;
@@ -61,11 +63,13 @@ export function isRetriableScrapeError(error: unknown): boolean {
 export async function withProxyRotationOnBlock<T>(
   hooks: ScrapeProxyHooks,
   run: () => Promise<T>,
+  control: { signal?: AbortSignal } = {},
 ): Promise<T> {
   const maxAttempts = Math.max(1, hooks.maxProxyRetriesOnBlock ?? 5);
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    throwIfAborted(control.signal);
     try {
       const result = await run();
       await hooks.onScrapeSuccess?.();
@@ -75,6 +79,7 @@ export async function withProxyRotationOnBlock<T>(
         throw error;
       }
       lastError = error;
+      throwIfAborted(control.signal);
       if (attempt < maxAttempts - 1) {
         if (isBlockedScrapeError(error)) {
           await (hooks.onProviderBlock ?? hooks.onBlocked)?.();

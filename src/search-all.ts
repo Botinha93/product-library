@@ -19,11 +19,12 @@ export type SearchAllProvidersResult = {
 async function searchProvider(
   provider: ProductSearchProvider,
   input: ProductSearchInput,
+  control: { signal?: AbortSignal },
 ): Promise<ProductOfferCandidate[]> {
   if (provider.source === "googleshopping") {
-    return runGoogleShoppingExclusive(() => provider.search(input));
+    return runGoogleShoppingExclusive(() => provider.search(input, control), control);
   }
-  return provider.search(input);
+  return provider.search(input, control);
 }
 
 /**
@@ -34,9 +35,10 @@ async function searchProvider(
 export async function searchAllProviders(
   providers: ProductSearchProvider[],
   input: ProductSearchInput,
+  control: { signal?: AbortSignal } = {},
 ): Promise<SearchAllProvidersResult> {
   const settled = await Promise.allSettled(
-    providers.map((provider) => searchProvider(provider, input)),
+    providers.map((provider) => searchProvider(provider, input, control)),
   );
   const results: ProductOfferCandidate[] = [];
   const errors: SearchAllProvidersResult["errors"] = [];

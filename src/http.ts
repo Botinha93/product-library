@@ -1,4 +1,5 @@
 import { acquireProviderRateLimit } from "./rate-limiter.js";
+import { abortableDelay, throwIfAborted } from "./abort.js";
 import { MarketplaceApiError, type MarketplaceSource } from "./types.js";
 
 const RETRYABLE_STATUSES = new Set([429, 503]);
@@ -15,10 +16,6 @@ function jitterMs(baseMs: number): number {
   return baseMs + Math.floor(Math.random() * baseMs * 0.25);
 }
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Fetch with per-provider rate limiting and retry on 429/503 only.
  */
@@ -27,10 +24,12 @@ export async function fetchWithRetry(
   url: URL | string,
   init?: RequestInit,
 ): Promise<Response> {
-  await acquireProviderRateLimit(source);
+  const signal = init?.signal ?? undefined;
+  await acquireProviderRateLimit(source, signal);
 
   let lastError: Error | null = null;
   for (let attempt = 0; attempt < maxRetries; attempt++) {
+    throwIfAborted(signal);
     const response = await fetch(url, init);
 
     if (response.ok || !RETRYABLE_STATUSES.has(response.status) || attempt === maxRetries - 1) {
@@ -40,8 +39,8 @@ export async function fetchWithRetry(
     const body = await response.text();
     lastError = new MarketplaceApiError(source, response.status, body);
     const backoffMs = jitterMs(500 * 2 ** attempt);
-    await sleep(backoffMs);
-    await acquireProviderRateLimit(source);
+    await abortableDelay(backoffMs, signal);
+    await acquireProviderRateLimit(source, signal);
   }
 
   throw lastError ?? new Error(`${source} fetch failed after retries`);

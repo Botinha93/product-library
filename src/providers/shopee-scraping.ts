@@ -1,6 +1,7 @@
 import { clampLimit } from "../http.js";
 import { buildMarketplaceSearchTerms, listMarketplaceSearchAttempts } from "../search-terms.js";
 import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
+import { abortableDelay, throwIfAborted } from "../abort.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type ShopeeScrapingErrorCode = "scrape_failed" | "blocked" | "circuit_open" | "empty_results";
@@ -21,7 +22,7 @@ export type ShopeeScrapingProviderConfig = ScrapeProxyHooks & {
    * `/api/v4/search/search_items` and returning that JSON; HTML is accepted as a
    * fallback when the XHR never fires (captcha / empty SPA).
    */
-  pageCollector: (url: URL, headers: Record<string, string>) => Promise<string>;
+  pageCollector: (url: URL, headers: Record<string, string>, control?: { signal?: AbortSignal }) => Promise<string>;
   /** Shopee host override. Defaults to `https://shopee.com.br`. */
   baseUrl?: string;
   userAgent?: string;
@@ -381,7 +382,8 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
     this.userAgent = config.userAgent ?? DEFAULT_USER_AGENT;
   }
 
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+    throwIfAborted(control.signal);
     const threshold = this.config.circuitFailureThreshold ?? 3;
     const cooldown = this.config.circuitCooldownMs ?? 3_600_000;
     if (this.circuitOpenedAt != null && Date.now() - this.circuitOpenedAt < cooldown) {
@@ -396,7 +398,7 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
     const limit = clampLimit(input.limit);
 
     for (const query of attempts) {
-      const offers = await this.collect(query, limit, threshold);
+      const offers = await this.collect(query, limit, threshold, control);
       if (offers.length > 0) return offers;
     }
 
@@ -410,6 +412,7 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
     query: string,
     limit: number,
     threshold: number,
+    control: { signal?: AbortSignal },
   ): Promise<ProductOfferCandidate[]> {
     const url = this.buildSearchUrl(query);
 
@@ -418,7 +421,7 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
       try {
         const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
         const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
-        await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+        await abortableDelay(minDelay + Math.random() * (maxDelay - minDelay), control.signal);
 
         body = await this.config.pageCollector(url, {
           accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
@@ -426,7 +429,7 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
           "accept-encoding": "gzip, deflate, br",
           referer: "https://shopee.com.br/",
           "user-agent": this.userAgent,
-        });
+        }, control);
 
         // HTML captcha shell (XHR never fired). JSON anti-bot errors are thrown by the parser.
         if (!body.trim().startsWith("{") && !body.trim().startsWith("[")) {
@@ -444,7 +447,7 @@ export class ShopeeScrapingProvider implements ProductSearchProvider {
         const message = error instanceof Error ? error.message : String(error);
         throw new ShopeeScrapingSearchError("scrape_failed", message);
       }
-    }).catch((error) => {
+    }, control).catch((error) => {
       if (error instanceof ShopeeScrapingSearchError && error.code === "blocked") {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();

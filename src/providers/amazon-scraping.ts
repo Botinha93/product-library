@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { clampLimit } from "../http.js";
 import { buildMarketplaceSearchTerms, listMarketplaceSearchAttempts } from "../search-terms.js";
 import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
+import { abortableDelay, throwIfAborted } from "../abort.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type AmazonScrapingErrorCode = "scrape_failed" | "blocked" | "circuit_open" | "empty_results";
@@ -18,7 +19,7 @@ export class AmazonScrapingSearchError extends Error {
 
 export type AmazonScrapingProviderConfig = ScrapeProxyHooks & {
   /** Collect rendered HTML for a search URL (Playwright). */
-  pageCollector: (url: URL, headers: Record<string, string>) => Promise<string>;
+  pageCollector: (url: URL, headers: Record<string, string>, control?: { signal?: AbortSignal }) => Promise<string>;
   /** Amazon host override. Defaults to `https://www.amazon.com.br`. */
   baseUrl?: string;
   /** User agent header for the scraping request. */
@@ -280,7 +281,8 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
     this.userAgent = config.userAgent ?? DEFAULT_USER_AGENT;
   }
 
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+    throwIfAborted(control.signal);
     const threshold = this.config.circuitFailureThreshold ?? 3;
     const cooldown = this.config.circuitCooldownMs ?? 3_600_000;
     if (this.circuitOpenedAt != null && Date.now() - this.circuitOpenedAt < cooldown) {
@@ -295,7 +297,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
     const limit = clampLimit(input.limit);
 
     for (const query of attempts) {
-      const offers = await this.collect(query, limit, threshold);
+      const offers = await this.collect(query, limit, threshold, control);
       if (offers.length > 0) return offers;
     }
 
@@ -309,6 +311,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
     query: string,
     limit: number,
     threshold: number,
+    control: { signal?: AbortSignal },
   ): Promise<ProductOfferCandidate[]> {
     const url = this.buildSearchUrl(query);
 
@@ -317,7 +320,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
       try {
         const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
         const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
-        await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+        await abortableDelay(minDelay + Math.random() * (maxDelay - minDelay), control.signal);
 
         html = await this.config.pageCollector(url, {
           accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
@@ -325,7 +328,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
           "accept-encoding": "gzip, deflate, br",
           referer: "https://www.google.com/",
           "user-agent": this.userAgent,
-        });
+        }, control);
 
         const blocked = detectAmazonBlock(html);
         if (blocked) {
@@ -339,7 +342,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
       }
 
       return parseAmazonSearchHtml(html, url, limit);
-    }).catch((error) => {
+    }, control).catch((error) => {
       if (error instanceof AmazonScrapingSearchError && error.code === "blocked") {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();

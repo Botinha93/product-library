@@ -87,8 +87,8 @@ export class ProspectPricesClient {
    * Provider failures are returned in the `errors` array instead of rejecting
    * the entire search.
    */
-  search(input: ProductSearchInput): Promise<SearchAllProvidersResult> {
-    return searchAllProviders(this.providers, input);
+  search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<SearchAllProvidersResult> {
+    return searchAllProviders(this.providers, input, control);
   }
 
   /**
@@ -99,8 +99,9 @@ export class ProspectPricesClient {
   async searchProvider(
     source: MarketplaceSource,
     input: ProductSearchInput,
+    control: { signal?: AbortSignal } = {},
   ): Promise<ProductOfferCandidate[]> {
-    return this.requireProvider(source).search(input);
+    return this.requireProvider(source).search(input, control);
   }
 
   /**

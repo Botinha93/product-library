@@ -83,10 +83,10 @@ export class MercadoLivreCompositeProvider implements ProductSearchProvider {
 
   constructor(private readonly config: MercadoLivreCompositeProviderConfig) {}
 
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
-    const scrapedPromise = this.config.scraping.search(input).catch(() => [] as ProductOfferCandidate[]);
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+    const scrapedPromise = this.config.scraping.search(input, control).catch(() => [] as ProductOfferCandidate[]);
     const apiPromise = this.config.api
-      ? this.config.api.search(input).catch(() => [] as ProductOfferCandidate[])
+      ? this.config.api.search(input, control).catch(() => [] as ProductOfferCandidate[])
       : Promise.resolve([] as ProductOfferCandidate[]);
 
     const [scraped, apiOffers] = await Promise.all([scrapedPromise, apiPromise]);

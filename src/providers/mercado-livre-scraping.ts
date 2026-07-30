@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { clampLimit } from "../http.js";
 import { buildMarketplaceSearchTerms, listMarketplaceSearchAttempts } from "../search-terms.js";
 import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
+import { abortableDelay, throwIfAborted } from "../abort.js";
 import type { ProductOfferCandidate, ProductSearchInput, ProductSearchProvider } from "../types.js";
 
 export type MercadoLivreScrapingErrorCode =
@@ -22,7 +23,7 @@ export class MercadoLivreScrapingSearchError extends Error {
 
 export type MercadoLivreScrapingProviderConfig = ScrapeProxyHooks & {
   /** Collect rendered HTML for a search URL (Playwright). */
-  pageCollector: (url: URL, headers: Record<string, string>) => Promise<string>;
+  pageCollector: (url: URL, headers: Record<string, string>, control?: { signal?: AbortSignal }) => Promise<string>;
   /** Lista search host. Defaults to `https://lista.mercadolivre.com.br`. */
   listaBaseUrl?: string;
   /** Fallback search host. Defaults to `https://www.mercadolivre.com.br`. */
@@ -289,7 +290,8 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     this.userAgent = config.userAgent ?? DEFAULT_USER_AGENT;
   }
 
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+    throwIfAborted(control.signal);
     const threshold = this.config.circuitFailureThreshold ?? 3;
     const cooldown = this.config.circuitCooldownMs ?? 3_600_000;
     if (this.circuitOpenedAt != null && Date.now() - this.circuitOpenedAt < cooldown) {
@@ -307,7 +309,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     const limit = clampLimit(input.limit);
 
     for (const query of attempts) {
-      const offers = await this.collect(query, limit, threshold);
+      const offers = await this.collect(query, limit, threshold, control);
       if (offers.length > 0) return offers;
     }
 
@@ -321,9 +323,10 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     query: string,
     limit: number,
     threshold: number,
+    control: { signal?: AbortSignal },
   ): Promise<ProductOfferCandidate[]> {
     for (const url of this.buildSearchUrls(query)) {
-      const offers = await this.fetchSearchUrl(url, limit, threshold);
+      const offers = await this.fetchSearchUrl(url, limit, threshold, control);
       if (offers.length > 0) return offers;
     }
     return [];
@@ -333,13 +336,14 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
     url: URL,
     limit: number,
     threshold: number,
+    control: { signal?: AbortSignal },
   ): Promise<ProductOfferCandidate[]> {
     return withProxyRotationOnBlock(this.config, async () => {
       let html: string;
       try {
         const minDelay = Math.max(0, this.config.minDelayMs ?? 5_000);
         const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 15_000);
-        await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+        await abortableDelay(minDelay + Math.random() * (maxDelay - minDelay), control.signal);
 
         html = await this.config.pageCollector(url, {
           accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
@@ -347,7 +351,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
           "accept-encoding": "gzip, deflate, br",
           referer: "https://www.google.com/",
           "user-agent": this.userAgent,
-        });
+        }, control);
 
         const blocked = detectMercadoLivreBlock(html);
         if (blocked) {
@@ -361,7 +365,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
       }
 
       return parseMercadoLivreSearchHtml(html, url, limit);
-    }).catch((error) => {
+    }, control).catch((error) => {
       if (error instanceof MercadoLivreScrapingSearchError && error.code === "blocked") {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();

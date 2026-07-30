@@ -67,7 +67,7 @@ export class MercadoLivreProvider implements ProductSearchProvider {
   /**
    * Search Mercado Livre using EAN, GTIN, brand, MPN, and title as a combined query.
    */
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
     const token = await this.resolveToken();
     const query = buildSearchQuery(input);
     const url = new URL(`/sites/${this.siteId}/search`, this.baseUrl);
@@ -88,7 +88,7 @@ export class MercadoLivreProvider implements ProductSearchProvider {
       url.searchParams.set("sort", input.sort);
     }
 
-    const data = await fetchJson<MercadoLivreSearchResponse>(this.source, url, authInit(token));
+    const data = await fetchJson<MercadoLivreSearchResponse>(this.source, url, { ...authInit(token), signal: control.signal });
     return (data.results ?? []).map(mapMercadoLivreItem);
   }
 

@@ -41,4 +41,18 @@ describe("browser-scraping-queue", () => {
     await first;
     await expect(skipped).rejects.toThrow("provider_scrape_budget_exhausted");
   });
+
+  it("releases the queue after active work observes cancellation", async () => {
+    const controller = new AbortController();
+    const active = runBrowserScrapingExclusive(
+      () => new Promise((_resolve, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+      }),
+      { signal: controller.signal },
+    );
+    const next = runBrowserScrapingExclusive(async () => "next");
+    controller.abort(new Error("provider_scrape_budget_exhausted"));
+    await expect(active).rejects.toThrow("provider_scrape_budget_exhausted");
+    await expect(next).resolves.toBe("next");
+  });
 });

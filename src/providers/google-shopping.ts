@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { clampLimit, fetchWithRetry } from "../http.js";
 import { buildMarketplaceSearchTerms } from "../search-terms.js";
 import { withProxyRotationOnBlock, type ScrapeProxyHooks } from "../scrape-proxy-retry.js";
+import { abortableDelay, throwIfAborted } from "../abort.js";
 import {
   type ProductOfferCandidate,
   type ProductSearchInput,
@@ -27,6 +28,7 @@ export class GoogleShoppingSearchError extends Error {
  * compact evidence, builds a prompt, then calls this extractor.
  */
 export type GoogleShoppingExtractInput = {
+  signal?: AbortSignal;
   /** Original normalized search input supplied by the caller. */
   searchInput: ProductSearchInput;
   /** Query string used for the Google Shopping request. */
@@ -120,7 +122,7 @@ export type GoogleShoppingProviderConfig = ScrapeProxyHooks & {
   /** Fetch implementation override for tests, proxies, or custom runtimes. */
   fetchImpl?: typeof fetch;
   /** Optional self-operated rendered-page collector (for example Chromium). */
-  htmlProvider?: (url: URL, headers: Record<string, string>) => Promise<string>;
+  htmlProvider?: (url: URL, headers: Record<string, string>, control?: { signal?: AbortSignal }) => Promise<string>;
   minDelayMs?: number;
   maxDelayMs?: number;
   circuitFailureThreshold?: number;
@@ -177,7 +179,8 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
   /**
    * Search Google Shopping, extract page evidence, and normalize LLM-extracted offers.
    */
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
+    throwIfAborted(control.signal);
     const threshold = this.config.circuitFailureThreshold ?? 3;
     const cooldown = this.config.circuitCooldownMs ?? 300_000;
     if (this.circuitOpenedAt != null && Date.now() - this.circuitOpenedAt < cooldown) {
@@ -199,16 +202,17 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
       };
       const minDelay = Math.max(0, this.config.minDelayMs ?? 1_500);
       const maxDelay = Math.max(minDelay, this.config.maxDelayMs ?? 4_000);
-      await new Promise((resolve) => setTimeout(resolve, minDelay + Math.random() * (maxDelay - minDelay)));
+      await abortableDelay(minDelay + Math.random() * (maxDelay - minDelay), control.signal);
 
       let pageHtml: string;
       try {
         if (this.config.htmlProvider) {
-          pageHtml = await this.config.htmlProvider(url, headers);
+          pageHtml = await this.config.htmlProvider(url, headers, control);
         } else {
           const response = await (this.config.fetchImpl
             ? this.fetchImpl(url, {
-                headers,
+              headers,
+              signal: control.signal,
               })
             : fetchWithRetry(this.source, url, {
                 headers,
@@ -235,7 +239,7 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
         const message = error instanceof Error ? error.message : String(error);
         throw new GoogleShoppingSearchError("scrape_failed", message);
       }
-    }).catch((error) => {
+    }, control).catch((error) => {
       if (error instanceof GoogleShoppingSearchError && error.code === "blocked") {
         this.consecutiveFailures += 1;
         if (this.consecutiveFailures >= threshold) this.circuitOpenedAt = Date.now();
@@ -257,6 +261,7 @@ export class GoogleShoppingProvider implements ProductSearchProvider {
     let extracted: GoogleShoppingExtractedOffer[];
     try {
       const result = await this.config.extractor({
+        signal: control.signal,
         searchInput: input,
         query,
         searchUrl: url.toString(),

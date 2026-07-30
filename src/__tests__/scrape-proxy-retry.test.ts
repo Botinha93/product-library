@@ -5,6 +5,19 @@ import {
 } from "../scrape-proxy-retry.js";
 
 describe("scrape-proxy-retry", () => {
+  it("does not start another proxy attempt after cancellation", async () => {
+    const controller = new AbortController();
+    const run = vi.fn(async () => {
+      controller.abort(new Error("provider_scrape_budget_exhausted"));
+      throw new Error("proxy_unavailable");
+    });
+
+    await expect(
+      withProxyRotationOnBlock({ maxProxyRetriesOnBlock: 3 }, run, { signal: controller.signal }),
+    ).rejects.toThrow("provider_scrape_budget_exhausted");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("detects blocked scrape errors", () => {
     expect(isBlockedScrapeError({ code: "blocked", message: "x" })).toBe(true);
     expect(isBlockedScrapeError(new Error("googleshopping:blocked"))).toBe(true);

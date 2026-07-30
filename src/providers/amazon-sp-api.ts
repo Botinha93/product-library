@@ -74,7 +74,7 @@ export class AmazonSpApiProvider implements ProductSearchProvider {
   /**
    * Search Amazon catalog items by EAN/GTIN or keyword fields.
    */
-  async search(input: ProductSearchInput): Promise<ProductOfferCandidate[]> {
+  async search(input: ProductSearchInput, control: { signal?: AbortSignal } = {}): Promise<ProductOfferCandidate[]> {
     const lwaAccessToken = await this.resolveLwaToken();
     const url = new URL("/catalog/2022-04-01/items", this.endpoint);
 
@@ -113,6 +113,7 @@ export class AmazonSpApiProvider implements ProductSearchProvider {
     const data = await fetchJson<AmazonCatalogResponse>(this.source, url, {
       method: "GET",
       headers,
+      signal: control.signal,
     });
 
     return (data.items ?? []).map(mapAmazonCatalogItem);

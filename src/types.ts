@@ -69,7 +69,7 @@ export interface ProductSearchProvider {
   /** Marketplace identifier for this provider. */
   readonly source: MarketplaceSource;
   /** Search for product or offer candidates using the normalized input shape. */
-  search(input: ProductSearchInput): Promise<ProductOfferCandidate[]>;
+  search(input: ProductSearchInput, control?: { signal?: AbortSignal }): Promise<ProductOfferCandidate[]>;
   /** Fetch a single product or offer by provider-specific ID, when supported. */
   getById?(id: string): Promise<ProductOfferCandidate | null>;
 }
