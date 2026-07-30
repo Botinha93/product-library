@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildAmazonSearchQuery,
+  buildAmazonSearchUrl,
   detectAmazonBlock,
   normalizeAmazonPrice,
   parseAmazonSearchHtml,
@@ -35,6 +36,12 @@ describe("amazon-scraping", () => {
 
   it("buildAmazonSearchQuery throws when no searchable fields", () => {
     expect(() => buildAmazonSearchQuery({ limit: 5 })).toThrow();
+  });
+
+  it("builds the canonical Amazon Brazil search URL", () => {
+    expect(buildAmazonSearchUrl("CARPETE EVENTOS DECOFIX PRETO 13").toString()).toBe(
+      "https://www.amazon.com.br/s?k=CARPETE+EVENTOS+DECOFIX+PRETO+13",
+    );
   });
 
   it("parseAmazonSearchHtml extracts priced offers from search cards", () => {

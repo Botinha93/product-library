@@ -61,6 +61,16 @@ export function buildAmazonSearchQuery(input: ProductSearchInput): string {
   return buildMarketplaceSearchTerms(input).primary;
 }
 
+/** Build Amazon Brazil's canonical browser-search URL. */
+export function buildAmazonSearchUrl(
+  query: string,
+  baseUrl = "https://www.amazon.com.br",
+): URL {
+  const url = new URL("/s", baseUrl);
+  url.searchParams.set("k", query);
+  return url;
+}
+
 /**
  * Parse Amazon search-result HTML into offer candidates with prices.
  *
@@ -389,9 +399,7 @@ export class AmazonScrapingProvider implements ProductSearchProvider {
   }
 
   private buildSearchUrl(query: string): URL {
-    const url = new URL("/s", this.baseUrl);
-    url.searchParams.set("k", query);
-    return url;
+    return buildAmazonSearchUrl(query, this.baseUrl);
   }
 }
 

@@ -32,7 +32,7 @@ export type MercadoLivreScrapingProviderConfig = ScrapeProxyHooks & {
   pageCollector: (url: URL, headers: Record<string, string>, control?: { signal?: AbortSignal }) => Promise<string>;
   /** Lista search host. Defaults to `https://lista.mercadolivre.com.br`. */
   listaBaseUrl?: string;
-  /** Fallback search host. Defaults to `https://www.mercadolivre.com.br`. */
+  /** @deprecated Mercado Livre searches now always use `listaBaseUrl`. */
   siteBaseUrl?: string;
   userAgent?: string;
   minDelayMs?: number;
@@ -76,6 +76,18 @@ export function toListaSlug(query: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 120);
+}
+
+/** Build Mercado Livre's canonical browser-search URL. */
+export function buildMercadoLivreSearchUrl(
+  query: string,
+  listaBaseUrl = "https://lista.mercadolivre.com.br",
+): URL {
+  const slug = toListaSlug(query);
+  if (!slug) {
+    throw new Error("Mercado Livre search query must contain letters or numbers");
+  }
+  return new URL(`/${slug}`, listaBaseUrl);
 }
 
 /**
@@ -287,14 +299,12 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
   readonly usesBrowser = true;
 
   private readonly listaBaseUrl: string;
-  private readonly siteBaseUrl: string;
   private readonly userAgent: string;
   private consecutiveFailures = 0;
   private circuitOpenedAt: number | null = null;
 
   constructor(private readonly config: MercadoLivreScrapingProviderConfig) {
     this.listaBaseUrl = config.listaBaseUrl ?? "https://lista.mercadolivre.com.br";
-    this.siteBaseUrl = config.siteBaseUrl ?? "https://www.mercadolivre.com.br";
     this.userAgent = config.userAgent ?? DEFAULT_USER_AGENT;
   }
 
@@ -412,17 +422,7 @@ export class MercadoLivreScrapingProvider implements ProductSearchProvider {
   }
 
   private buildSearchUrls(query: string): URL[] {
-    const urls: URL[] = [];
-    const slug = toListaSlug(query);
-    if (slug) {
-      urls.push(new URL(`/${slug}`, this.listaBaseUrl));
-    }
-    const queryUrl = new URL("/s", this.siteBaseUrl);
-    queryUrl.searchParams.set("q", query);
-    if (!urls.some((candidate) => candidate.toString() === queryUrl.toString())) {
-      urls.push(queryUrl);
-    }
-    return urls;
+    return [buildMercadoLivreSearchUrl(query, this.listaBaseUrl)];
   }
 }
 

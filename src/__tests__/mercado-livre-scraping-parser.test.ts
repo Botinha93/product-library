@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildMercadoLivreSearchQuery,
+  buildMercadoLivreSearchUrl,
   detectMercadoLivreBlock,
   normalizeMercadoLivrePrice,
   parseMercadoLivreSearchHtml,
@@ -40,6 +41,12 @@ describe("mercado-livre-scraping", () => {
 
   it("toListaSlug converts query to lista path segment", () => {
     expect(toListaSlug("Cadeira Gamer Pro")).toBe("cadeira-gamer-pro");
+  });
+
+  it("builds the canonical lista search URL", () => {
+    expect(buildMercadoLivreSearchUrl("Carpet Preto").toString()).toBe(
+      "https://lista.mercadolivre.com.br/carpet-preto",
+    );
   });
 
   it("parseMercadoLivreSearchHtml extracts priced offers from search cards", () => {
